@@ -1,6 +1,7 @@
 "use client";
 
 import { AdminPartnerRules } from "./admin-partner-rules";
+import { AdminFulfillmentRoles } from "./admin-fulfillment-roles";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { rublesToMinor, minorToRubles, type ShopPresentation } from "@watch/contracts";
 import {
@@ -516,6 +517,8 @@ export function AdminProductScreen({
               )}
             </div>
           </section>
+          {canConfigurePartnerRules && shop?.partnersEnabled !== false && (shop?.currency ?? "BYN") === "BYN" &&
+            <AdminFulfillmentRoles productId={productId} csrfToken={csrfToken} />}
           {product.variants.map((v) => (
             <StockControls
               key={v.id}

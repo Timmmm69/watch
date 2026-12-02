@@ -37,6 +37,7 @@ model User {
   inventoryInitializations InventoryInitialization[]
   inventoryMovements InventoryMovement[]
   moneyEntries OrderMoneyEntry[]
+  partnerSettlementFacts PartnerSettlementEntry[]
   customerObligations CustomerObligation[]
   directExpenses OrderDirectExpense[]
   expenseReviews OrderExpenseReview[]
@@ -133,6 +134,15 @@ model Partner {
   ledgerEntries LedgerEntry[]
   payouts Payout[]
   payoutAllocations PayoutAllocation[]
+  productFulfillment ProductFulfillmentRole[]
+  introducedOrderRoles OrderRoleSnapshot[] @relation("RoleIntroducedBy")
+  ownedStockOrderRoles OrderRoleSnapshot[] @relation("RoleStockOwner")
+  fulfillingOrderRoles OrderRoleSnapshot[] @relation("RoleFulfiller")
+  paidOrderRoles OrderRoleSnapshot[] @relation("RolePaymentRecipient")
+  returningOrderRoles OrderRoleSnapshot[] @relation("RoleReturnReceiver")
+  cashFacts OrderMoneyEntry[]
+  settlementDebts PartnerSettlementEntry[] @relation("SettlementDebtor")
+  settlementCredits PartnerSettlementEntry[] @relation("SettlementCreditor")
 
   @@unique([id, userId])
   @@index([status])
@@ -279,6 +289,7 @@ model Product {
   assets         ProductAsset[]
   referralLinks  ReferralLink[]
   partnerRuleRevisions PartnerProductRuleRevision[]
+  fulfillmentRole ProductFulfillmentRole?
 
   @@index([supplierId, status])
   @@index([status, brand])
@@ -645,6 +656,8 @@ model Order {
   customerObligations       CustomerObligation[]
   directExpenses            OrderDirectExpense[]
   expenseReviews            OrderExpenseReview[]
+  roles                     OrderRoleSnapshot?
+  partnerSettlements        PartnerSettlementEntry[]
 
   @@unique([creatorUserId, idempotencyKey])
   @@unique([buyerUserId, idempotencyKey])
@@ -697,6 +710,7 @@ model OrderItem {
   commissions                        Commission[]
   returnItems                        ReturnItem[]
   directExpenses                     OrderDirectExpense[]
+  shopShare                          OrderItemShopShare?
 
   @@unique([orderId, variantId])
   @@unique([id, orderId])
@@ -980,6 +994,7 @@ model OrderMoneyEntry {
   amountMinor Int @map("amount_minor")
   correctsEntryId String? @unique @map("corrects_entry_id") @db.Uuid
   obligationId String? @map("obligation_id") @db.Uuid
+  cashHolderPartnerId String? @map("cash_holder_partner_id") @db.Uuid
   actorUserId String @map("actor_user_id") @db.Uuid
   reason String @db.VarChar(500)
   occurredAt DateTime @map("occurred_at") @db.Timestamptz(6)
@@ -989,11 +1004,90 @@ model OrderMoneyEntry {
   corrections OrderMoneyEntry[] @relation("MoneyCorrection")
   obligation CustomerObligation? @relation(fields: [obligationId, orderId], references: [id, orderId], onDelete: Restrict)
   actor User @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+  cashHolder Partner? @relation(fields: [cashHolderPartnerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
 
   @@unique([id, orderId])
   @@index([orderId, occurredAt])
   @@index([obligationId])
   @@map("order_money_entries")
+}
+
+model ProductFulfillmentRole {
+  productId String @id @map("product_id") @db.Uuid
+  version Int
+  stockOwnerPartnerId String? @map("stock_owner_partner_id") @db.Uuid
+  fulfillerIsPartner Boolean @map("fulfiller_is_partner")
+  paymentRecipientIsPartner Boolean @map("payment_recipient_is_partner")
+  shopShareUnitMinor Int? @map("shop_share_unit_minor")
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+  stockOwner Partner? @relation(fields: [stockOwnerPartnerId], references: [id], onDelete: Restrict)
+
+  @@index([stockOwnerPartnerId], map: "product_fulfillment_stock_owner")
+  @@map("product_fulfillment_roles")
+}
+
+model OrderRoleSnapshot {
+  orderId String @id @map("order_id") @db.Uuid
+  introducedByPartnerId String? @map("introduced_by_partner_id") @db.Uuid
+  stockOwnerPartnerId String? @map("stock_owner_partner_id") @db.Uuid
+  fulfillerPartnerId String? @map("fulfiller_partner_id") @db.Uuid
+  paymentRecipientPartnerId String? @map("payment_recipient_partner_id") @db.Uuid
+  returnReceiverPartnerId String? @map("return_receiver_partner_id") @db.Uuid
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  introducedBy Partner? @relation("RoleIntroducedBy", fields: [introducedByPartnerId], references: [id], onDelete: Restrict)
+  stockOwner Partner? @relation("RoleStockOwner", fields: [stockOwnerPartnerId], references: [id], onDelete: Restrict)
+  fulfiller Partner? @relation("RoleFulfiller", fields: [fulfillerPartnerId], references: [id], onDelete: Restrict)
+  paymentRecipient Partner? @relation("RolePaymentRecipient", fields: [paymentRecipientPartnerId], references: [id], onDelete: Restrict)
+  returnReceiver Partner? @relation("RoleReturnReceiver", fields: [returnReceiverPartnerId], references: [id], onDelete: Restrict)
+
+  @@index([fulfillerPartnerId], map: "order_roles_fulfiller")
+  @@index([stockOwnerPartnerId], map: "order_roles_stock_owner")
+  @@map("order_role_snapshots")
+}
+
+model OrderItemShopShare {
+  orderItemId String @id @map("order_item_id") @db.Uuid
+  unitMinor Int @map("unit_minor")
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Restrict)
+
+  @@map("order_item_shop_shares")
+}
+
+model PartnerSettlementEntry {
+  id String @id @db.Uuid
+  orderId String @map("order_id") @db.Uuid
+  operationKey String @unique @map("operation_key") @db.VarChar(200)
+  kind String
+  debtorPartnerId String? @map("debtor_partner_id") @db.Uuid
+  creditorPartnerId String? @map("creditor_partner_id") @db.Uuid
+  amountMinor Int @map("amount_minor")
+  sourceKind String? @map("source_kind")
+  sourceId String? @map("source_id") @db.Uuid
+  reference String? @db.VarChar(200)
+  actorUserId String @map("actor_user_id") @db.Uuid
+  occurredAt DateTime @map("occurred_at") @db.Timestamptz(6)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  debtor Partner? @relation("SettlementDebtor", fields: [debtorPartnerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  creditor Partner? @relation("SettlementCreditor", fields: [creditorPartnerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  actor User @relation(fields: [actorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  transferAllocations PartnerSettlementTransferAllocation[] @relation("SettlementTransfer")
+  obligationAllocations PartnerSettlementTransferAllocation[] @relation("SettlementObligation")
+
+  @@index([orderId, occurredAt, id], map: "partner_settlement_order_occurred_idx")
+  @@map("partner_settlement_entries")
+}
+
+model PartnerSettlementTransferAllocation {
+  transferId String @map("transfer_id") @db.Uuid
+  obligationId String @map("obligation_id") @db.Uuid
+  amountMinor Int @map("amount_minor")
+  transfer PartnerSettlementEntry @relation("SettlementTransfer", fields: [transferId], references: [id], onDelete: Restrict)
+  obligation PartnerSettlementEntry @relation("SettlementObligation", fields: [obligationId], references: [id], onDelete: Restrict)
+
+  @@id([transferId, obligationId])
+  @@index([obligationId], map: "partner_settlement_allocation_obligation")
+  @@map("partner_settlement_transfer_allocations")
 }
 
 enum DirectExpenseKind {

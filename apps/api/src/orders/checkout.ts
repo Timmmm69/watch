@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { lockShopSettings, shopCheckoutProfile } from "../shop/settings.js";
 import { cartOffer } from "../shop/partner-rules.js";
+import { cartFulfillment, fulfillmentRolesAvailable, insertPartnerOrderRoles, partnerRole,
+  readProductFulfillmentRoles, type ProductRole } from "../shop/fulfillment-roles.js";
 import type { LegalDocumentRef, LegalDocumentType } from "@watch/config";
 import { checkoutRequestSchema, MAX_CART_LINES, MAX_ORDER_TOTAL_MINOR, type CheckoutRequest, type CheckoutOrder, type PickupPoint } from "@watch/contracts";
 import { computeInventoryAvailability, DEFAULT_INVENTORY_MAX_AGE_SECONDS, type InventorySourceStatus } from "../inventory/availability.js";
@@ -123,6 +125,21 @@ export class CheckoutService {
             WHERE t.id=$1 AND t.buyer_user_id=$2 AND t.expires_at>$3 AND l.status='ACTIVE'`, [cart.attribution_touch_id,buyerId,now])).rows[0]
         : !contextAwareNative ? (await client.query<{ id: string; partner_id: string }>(`SELECT id,partner_id FROM attribution_touches WHERE buyer_user_id=$1 AND occurred_at <= $2 AND expires_at > $2 ORDER BY occurred_at DESC,id DESC LIMIT 1`,[buyerId,now])).rows[0] : undefined;
       if (contextAwareNative && cart.purchase_channel === "REFERRAL" && !touch) throw new CheckoutError("CART_CHANGED", { reason: "REFERRAL_UNAVAILABLE" });
+      const quoteEnabled = this.configurableShop && contextAwareNative;
+      const lines = (await client.query<Line>(`SELECT variant_id, quantity${quoteEnabled ? ", accepted_offer" : ""}
+        FROM cart_items WHERE cart_id = $1 ORDER BY variant_id`, [cart.id])).rows;
+      if (!lines.length) throw new CheckoutError("CART_EMPTY");
+      if (lines.length > MAX_CART_LINES) throw new CheckoutError("CART_LINE_LIMIT_EXCEEDED");
+      const ids = lines.map((line) => line.variant_id);
+      const ownership = (await client.query<{ product_id: string }>("SELECT product_id FROM product_variants WHERE id = ANY($1::uuid[])", [ids])).rows;
+      const products = [...new Set(ownership.map((row) => row.product_id))].sort();
+      const supportsRoles = quoteEnabled && await fulfillmentRolesAvailable(client);
+      let roles = supportsRoles ? await readProductFulfillmentRoles(client, products) : new Map<string, ProductRole>();
+      const partnerIds = [...new Set([...roles.values()].flatMap(role => role.stock_owner_partner_id ?? [])
+        .concat(touch ? [touch.partner_id] : []))].sort();
+      if (partnerIds.length)
+        await client.query("SELECT id FROM partners WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE", [partnerIds]);
+      if (supportsRoles && partnerIds.length) roles = await readProductFulfillmentRoles(client, products);
       let eligible = false;
       if (touch) {
         const partner = (await client.query<{ id: string; user_id: string; status: PartnerStatus }>(
@@ -144,18 +161,14 @@ export class CheckoutService {
       if (contextAwareNative && cart.purchase_channel === "REFERRAL" && !eligible) {
         throw new CheckoutError("CART_CHANGED", { reason: "REFERRAL_UNAVAILABLE" });
       }
-      const quoteEnabled = this.configurableShop && contextAwareNative;
-      const lines = (await client.query<Line>(`SELECT variant_id, quantity${quoteEnabled ? ", accepted_offer" : ""}
-        FROM cart_items WHERE cart_id = $1 ORDER BY variant_id`, [cart.id])).rows;
-      if (!lines.length) throw new CheckoutError("CART_EMPTY");
-      if (lines.length > MAX_CART_LINES) throw new CheckoutError("CART_LINE_LIMIT_EXCEEDED");
-      const ids = lines.map((line) => line.variant_id);
-      const ownership = (await client.query<{ product_id: string }>("SELECT product_id FROM product_variants WHERE id = ANY($1::uuid[])", [ids])).rows;
-      const products = [...new Set(ownership.map((row) => row.product_id))].sort();
       await client.query("SELECT id FROM products WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE", [products]);
       await client.query("SELECT id FROM product_variants WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE", [ids]);
       const commercial = (await client.query<CommercialRow>(`SELECT v.*, p.status AS product_status, p.title, p.supplier_id
         FROM product_variants v JOIN products p ON p.id = v.product_id WHERE v.id = ANY($1::uuid[]) ORDER BY v.id`, [ids])).rows;
+      const fulfillment = cartFulfillment(commercial.map(row => ({ variantId: row.id, productId: row.product_id, priceMinor: row.price_minor })),
+        roles, profile?.partners_enabled !== false);
+      if (fulfillment.issue)
+        throw new CheckoutError("CART_CHANGED", { reason: fulfillment.issue, groups: fulfillment.groups });
       const stocks = native ? await inventoryService.lockStock(client, ids) : new Map<string, NativeStock>();
       if (!native) await client.query("SELECT variant_id FROM inventory_items WHERE variant_id = ANY($1::uuid[]) ORDER BY variant_id FOR UPDATE", [ids]);
       const unavailable = commercial.filter((row) => row.status !== "ACTIVE" || row.product_status !== "ACTIVE").map((row) => row.id);
@@ -188,8 +201,10 @@ export class CheckoutService {
       const offer = quoteEnabled ? await cartOffer(client, currency, touch?.id ?? null, commercial.map((row, index) => ({
         variantId: row.id, productId: row.product_id, priceMinor: row.price_minor, quantity: lines[index]!.quantity,
         legacyCommissionMinor: row.partner_commission_unit_minor, acceptedOffer: lines[index]!.accepted_offer ?? null,
+        roleVersion: partnerRole(roles.get(row.product_id)) ? roles.get(row.product_id)?.version : undefined,
       }))) : undefined;
-      if (offer && (offer.confirmationRequired || (request.offerToken && request.offerToken !== offer.token))) {
+      const role = roles.get(commercial[0]!.product_id);
+      if (offer && (offer.confirmationRequired || ((request.offerToken || partnerRole(role)) && request.offerToken !== offer.token))) {
         throw new CheckoutError("CART_CHANGED", { reason: "OFFER_CHANGED" });
       }
       const quoted = new Map(offer?.lines.map(line => [line.variantId, line]));
@@ -197,6 +212,10 @@ export class CheckoutService {
         ?? (contextAwareNative && !eligible ? 0 : row.partner_commission_unit_minor));
       const incompatible = commercial.filter((row, index) => quoted.get(row.id)?.snapshot
         && row.supplier_settlement_unit_minor !== null && row.supplier_settlement_unit_minor + commissionUnits[index]! > row.price_minor);
+      if (partnerRole(role)) for (const [index, row] of commercial.entries()) {
+        const share = roles.get(row.product_id)!.shop_share_unit_minor!;
+        if ((row.supplier_settlement_unit_minor ?? 0) > 0 || commissionUnits[index]! > share) incompatible.push(row);
+      }
       if (incompatible.length) throw new CheckoutError("CART_CHANGED", { reason: "SETTLEMENT_EXCEEDS_PRICE",
         affectedVariantIds: incompatible.map(row => row.id) });
       const holdDays = offer?.holdDays ?? null;
@@ -235,16 +254,20 @@ export class CheckoutService {
           return row;
         } catch (error) { await client.query("ROLLBACK TO SAVEPOINT order_number_insert"); throw error; }
       });
+      if (partnerRole(role)) await insertPartnerOrderRoles(client, id, touch?.partner_id ?? null, role);
       await client.query(`INSERT INTO order_fulfillment_details (order_id, recipient_name, phone, address, comment, created_at, updated_at)
         VALUES ($1,$2,$3,$4,$5,$6,$6)`, [id, request.recipientName, request.phone, "address" in request ? request.address : null, request.comment, now]);
       for (const [index, row] of commercial.entries()) {
         const snapshot = quoted.get(row.id)?.snapshot;
+        const itemId = randomUUID();
         await client.query(`INSERT INTO order_items (id, order_id, variant_id, sku_snapshot, title_snapshot, attributes_snapshot,
           quantity, unit_price_minor, partner_commission_unit_snapshot_minor, supplier_settlement_unit_snapshot_minor, line_total_minor${native ? ", allocated_procurement_cost_minor" : ""}${snapshot ? ", partner_rule_snapshot" : ""})
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11${native ? ",$12" : ""}${snapshot ? ",$13" : ""})`, [randomUUID(), id, row.id, row.sku, row.title, JSON.stringify(row.attributes),
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11${native ? ",$12" : ""}${snapshot ? ",$13" : ""})`, [itemId, id, row.id, row.sku, row.title, JSON.stringify(row.attributes),
           lines[index]!.quantity, row.price_minor, commissionUnits[index], row.supplier_settlement_unit_minor, totals[index], ...(native ? [allocateCost(stocks.get(row.id)!.native_free_value_minor,
             stocks.get(row.id)!.native_on_hand - stocks.get(row.id)!.native_reserved_quantity, lines[index]!.quantity)] : []),
           ...(snapshot ? [snapshot] : [])]);
+        if (partnerRole(role)) await client.query("INSERT INTO order_item_shop_shares (order_item_id,unit_minor) VALUES ($1,$2)",
+          [itemId, roles.get(row.product_id)!.shop_share_unit_minor]);
         if (native) await inventoryService.reserve(client, { actorUserId: buyerId, operationKey: `order:${id}:reserve`,
           reason: "Buyer checkout", occurredAt: now }, stocks.get(row.id)!, id, lines[index]!.quantity);
         else await client.query("INSERT INTO inventory_reservations (id, order_id, variant_id, quantity, created_at) VALUES ($1,$2,$3,$4,$5)",

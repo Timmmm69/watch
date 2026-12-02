@@ -63,7 +63,7 @@ const result = (): OwnerReport["cohort"] => ({ orders: 0, unfinishedOrders: 0, d
 const obligations = (): OwnerReport["obligations"] => ({ pendingMinor: 0, availableMinor: 0, lockedMinor: 0,
   paidMinor: 0, debtMinor: 0, payoutBlocked: false });
 type Line = { id: string; variant_id: string; quantity: number; dropship_unit_price_minor: number;
-  customer_unit_price_minor: number; allocated_procurement_cost_minor: number | null;
+  customer_unit_price_minor: number; allocated_procurement_cost_minor: number | null; partner_owned: boolean;
   returned: string; inspected: string; recovered: string; has_unknown_recovery: boolean; requested: boolean };
 
 export class OwnerAnalyticsService {
@@ -110,13 +110,15 @@ export class OwnerAnalyticsService {
         LEFT JOIN LATERAL(SELECT * FROM order_expense_reviews WHERE order_id=o.id ORDER BY created_at DESC,id DESC LIMIT 1) review ON true
         WHERE o.currency=$3 AND o.created_at >= $1::timestamptz AND o.created_at < $2::timestamptz ORDER BY o.created_at,o.id`, period)).rows;
       const lines = (await client.query<Line & { order_id: string }>(`SELECT i.*,i.unit_price_minor AS customer_unit_price_minor,
-        i.unit_price_minor-CASE WHEN o.commission_eligible_snapshot THEN i.partner_commission_unit_snapshot_minor ELSE 0 END AS dropship_unit_price_minor,
+        COALESCE(s.unit_minor,i.unit_price_minor)-CASE WHEN o.commission_eligible_snapshot THEN i.partner_commission_unit_snapshot_minor ELSE 0 END AS dropship_unit_price_minor,
+        s.order_item_id IS NOT NULL AS partner_owned,
         COALESCE((SELECT sum(ri.quantity) FROM return_items ri JOIN returns r ON r.id=ri.return_id
           WHERE ri.order_item_id=i.id AND r.status='COMPLETED'),0)::text AS returned,
         COALESCE(m.inspected,0)::text AS inspected,COALESCE(m.recovered,0)::text AS recovered,
         COALESCE(m.unknown,false) AS has_unknown_recovery,
         EXISTS(SELECT 1 FROM return_items ri JOIN returns r ON r.id=ri.return_id WHERE ri.order_item_id=i.id AND r.status='REQUESTED') AS requested
         FROM order_items i JOIN orders o ON o.id=i.order_id
+        LEFT JOIN order_item_shop_shares s ON s.order_item_id=i.id
         LEFT JOIN LATERAL(SELECT sum(m.quantity) AS inspected,sum(m.saleable_cost_minor) AS recovered,
           bool_or(m.saleable_quantity>0 AND m.saleable_cost_minor IS NULL) AS unknown
           FROM inventory_movements m JOIN return_items ri ON ri.id=m.return_item_id
@@ -173,10 +175,13 @@ export class OwnerAnalyticsService {
           before+=i.quantity;
           let cost=0;
           if (o.shipped_at) {
-            if (i.allocated_procurement_cost_minor===null) limitations.add('Неизвестна закупка');
-            else cost=i.allocated_procurement_cost_minor-Number(i.recovered);
+            if (!i.partner_owned) {
+              if (i.allocated_procurement_cost_minor===null) limitations.add('Неизвестна закупка');
+              else cost=i.allocated_procurement_cost_minor-Number(i.recovered);
+            }
             const expected=failed ? i.quantity : returned;
-            if (Number(i.inspected)<expected || i.has_unknown_recovery) limitations.add('Не определены потери/приёмка возврата');
+            if (Number(i.inspected)<expected || (!i.partner_owned && i.has_unknown_recovery))
+              limitations.add('Не определены потери/приёмка возврата');
           }
           if (i.requested) limitations.add('Открытый возврат');
           const lineValue=kept*i.dropship_unit_price_minor-cost-allocatedExpense;
@@ -220,15 +225,31 @@ export class OwnerAnalyticsService {
         SELECT sum(ri.quantity) FROM return_items ri JOIN returns r ON r.id=ri.return_id WHERE ri.order_item_id=i.id
           AND r.status='COMPLETED' AND r.updated_at<=o.delivered_at),0)) FROM order_items i WHERE i.order_id=o.id)),0)::text AS units
         FROM orders o WHERE o.currency=$3 AND order_uses_native_inventory(o.id) AND o.delivered_at >= $1::timestamptz AND o.delivered_at < $2::timestamptz`,period)).rows[0];
+      // Owner cash is only money actually received by the shop. Pre-stage-4 facts are backfilled with NULL.
       const cash=(await client.query(`SELECT COALESCE(sum(m.amount_minor) FILTER(WHERE m.kind='RECEIPT'),0)::text AS receipts,
         COALESCE(-sum(m.amount_minor) FILTER(WHERE m.kind='REFUND'),0)::text AS refunds,
         COALESCE(sum(m.amount_minor) FILTER(WHERE m.kind='CORRECTION'),0)::text AS corrections,COALESCE(sum(m.amount_minor),0)::text AS net
         FROM order_money_entries m JOIN orders o ON o.id=m.order_id WHERE order_uses_native_inventory(o.id)
+        AND m.cash_holder_partner_id IS NULL
         AND o.currency=$3 AND m.occurred_at >= $1::timestamptz AND m.occurred_at < $2::timestamptz`,period)).rows[0];
+      const settlement=(await client.query(`WITH facts AS (
+        SELECT e.* FROM partner_settlement_entries e JOIN orders o ON o.id=e.order_id
+          WHERE o.currency=$3 AND e.occurred_at < least($2::timestamptz,now())
+      ), signed AS (SELECT sum(CASE
+        WHEN debtor_partner_id IS NULL THEN CASE WHEN kind='TRANSFER' THEN -amount_minor ELSE amount_minor END
+        WHEN creditor_partner_id IS NULL THEN CASE WHEN kind='TRANSFER' THEN amount_minor ELSE -amount_minor END END) AS amount
+        FROM facts GROUP BY order_id)
+        SELECT COALESCE((SELECT sum(amount) FROM signed WHERE amount>0),0)::text AS payable,
+          COALESCE((SELECT -sum(amount) FROM signed WHERE amount<0),0)::text AS receivable,
+          COALESCE(sum(amount_minor) FILTER(WHERE kind='TRANSFER' AND debtor_partner_id IS NULL AND occurred_at >= $1::timestamptz),0)::text AS paid,
+          COALESCE(sum(amount_minor) FILTER(WHERE kind='TRANSFER' AND creditor_partner_id IS NULL AND occurred_at >= $1::timestamptz),0)::text AS received
+        FROM facts`,period)).rows[0];
       return ownerReportSchema.parse({ ...query,timezone:profile?.timezone ?? this.timezone,currency,currencies,asOf:asOf.toISOString(),
         legacyOrdersExcluded:orders.filter(o=>!usesNativeInventory(o)).length,queues,overdueConfigured:this.overdueSeconds!==undefined,
         cohort,obligations:totals,deliveries:{orders:flow.orders,units:Number(flow.units)},
         cash:{receiptsMinor:Number(cash.receipts),refundsMinor:Number(cash.refunds),correctionsMinor:Number(cash.corrections),netMinor:Number(cash.net)},
+        settlements:{payableToPartnersMinor:Number(settlement.payable),receivableFromPartnersMinor:Number(settlement.receivable),
+          confirmedToPartnersMinor:Number(settlement.paid),confirmedFromPartnersMinor:Number(settlement.received)},
         skus:[...skus.values()].sort((a,b)=>b.retainedUnits-a.retainedUnits || a.sku.localeCompare(b.sku)),drops:[...drops.values()],orders:details });
     });
   }

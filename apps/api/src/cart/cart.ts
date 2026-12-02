@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { lockShopSettings, shopCheckoutProfile, shopCurrency, shopPartnersEnabled } from "../shop/settings.js";
 import { cartOffer } from "../shop/partner-rules.js";
+import { cartFulfillment, fulfillmentRolesAvailable, partnerRole, readProductFulfillmentRoles,
+  type ProductRole } from "../shop/fulfillment-roles.js";
 import { MAX_CART_LINES, cartItemRequestSchema, type CartView } from "@watch/contracts";
 import { computeInventoryAvailability, DEFAULT_INVENTORY_MAX_AGE_SECONDS, type InventorySourceStatus } from "../inventory/availability.js";
 
@@ -94,10 +96,15 @@ export class CartService {
     const activeReferral = profile?.partners_enabled !== false && context?.purchase_channel === "REFERRAL"
       && context.attribution_expires_at && context.attribution_expires_at > new Date() && context.source_active;
     const active = activeReferral ? context! : undefined;
+    const roles = this.configurableShop && rows.length && await fulfillmentRolesAvailable(client)
+      ? await readProductFulfillmentRoles(client, rows.map(row => row.product_id)) : new Map<string, ProductRole>();
+    const fulfillment = [...roles.values()].some(partnerRole)
+      ? cartFulfillment(items, roles, profile?.partners_enabled !== false) : undefined;
     const offer = this.configurableShop && rows.length && (context?.purchase_channel !== "REFERRAL" || active)
       ? await cartOffer(client, currency, active?.attribution_touch_id ?? null, rows.map(row => ({
         variantId: row.variant_id, productId: row.product_id, priceMinor: row.price_minor, quantity: row.quantity,
         legacyCommissionMinor: row.partner_commission_unit_minor, acceptedOffer: row.accepted_offer ?? null,
+        roleVersion: partnerRole(roles.get(row.product_id)) ? roles.get(row.product_id)?.version : undefined,
       }))) : undefined;
     if (confirmOffer && offer?.token !== confirmOffer) throw new CartError("OFFER_CHANGED");
     if (offer && (confirmOffer || addedVariantId)) {
@@ -108,7 +115,8 @@ export class CartService {
         line.changed = false;
       }
     }
-    return { id, currency, items, totalMinor: Number(total), canCheckout: items.length > 0 && items.every((item) => item.issues.length === 0),
+    return { id, currency, items, totalMinor: Number(total), canCheckout: !fulfillment?.issue && items.length > 0 && items.every((item) => item.issues.length === 0),
+      ...(fulfillment ? { fulfillment } : {}),
       ...(offer ? { offer: { token: offer.token, confirmationRequired: offer.lines.some(line => line.changed) } } : {}),
       purchaseContext: { channel: context?.purchase_channel === "REFERRAL" ? "REFERRAL" : "DIRECT", available: context?.purchase_channel !== "REFERRAL" || !!active, touchId: context?.attribution_touch_id ?? null, expiresAt: context?.attribution_expires_at?.toISOString() ?? null,
         referralProductId: context?.product_id ?? null, partnerDisplayName: context?.partner_name ?? null },

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PickupPoint, ShopPresentation } from "@watch/contracts";
-import { OfferConfirmation, type ContextualCart } from "./cart-client";
+import { CartFulfillmentSummary, OfferConfirmation, type ContextualCart } from "./cart-client";
 import { orderStatuses } from "./order-status";
 
 type Document = { id: string; version: string; contentMarkdown: string };
@@ -180,6 +180,11 @@ export function CheckoutScreen({ csrfToken, shop }: { csrfToken: string; shop?: 
           setError("Магазин обновляет условия для товаров. Вернитесь в корзину, чтобы изменить покупку.");
           return;
         }
+        if (failure.code === "CART_CHANGED" && ["SEPARATE_ORDERS", "PARTNER_FULFILLMENT_UNAVAILABLE"].includes(failure.details?.reason ?? "")) {
+          await loadCart();
+          setError("Условия получения изменились. Проверьте группы товаров.");
+          return;
+        }
         if (failure.code === "TERMS_VERSION_CHANGED") await loadDocuments();
         if (["PRICE_CHANGED", "CART_CHANGED", "CART_EMPTY", "OUT_OF_STOCK", "INVENTORY_STALE", "INVENTORY_UNKNOWN"].includes(failure.code)) {
           setLineErrors(Object.fromEntries((failure.details?.affectedVariantIds ?? cart.items.map((item) => item.variantId))
@@ -212,6 +217,7 @@ export function CheckoutScreen({ csrfToken, shop }: { csrfToken: string; shop?: 
       {!cart && <div aria-label="Загрузка заказа" className="my-5 h-36 animate-pulse rounded-xl bg-surface" />}
       {cart?.purchaseContext?.channel === "REFERRAL" && <p className="app-panel my-4">{cart.purchaseContext.available === false ? <>Ссылка партнёра больше недоступна. Вернитесь в корзину и выберите обычную покупку.</> : <>Покупка по ссылке партнёра{cart.purchaseContext.partnerDisplayName ? ` ${cart.purchaseContext.partnerDisplayName}` : ""}. Розничная цена для вас не меняется.</>}</p>}
       {cart?.pendingReferral && <p className="app-panel my-4">Сейчас выбрана обычная покупка. Открытая ссылка партнёра не применяется к этому заказу.</p>}
+      {cart && <CartFulfillmentSummary cart={cart} />}
       {cart && <section aria-label="Состав заказа" className="app-panel my-5"><ul>{cart.items.map((item) => <li key={item.variantId} className="mb-3">
         <p>{item.title} · {item.sku} · {item.quantity} шт. × {money(item.priceMinor, cart.currency)}</p>
         <p>{money(item.lineTotalMinor, cart.currency)}</p>
@@ -221,7 +227,7 @@ export function CheckoutScreen({ csrfToken, shop }: { csrfToken: string; shop?: 
         {!cart.canCheckout && <p className="text-warning">Проверьте отмеченные товары в корзине.</p>}
         {priceConfirmation && <label className="mt-3 flex min-h-11 items-center gap-3"><input type="checkbox" checked={priceConfirmed}
           onChange={(event) => setPriceConfirmed(event.target.checked)} />Я проверил и принимаю новую сумму заказа</label>}
-        {(reviewOffer || cart.offer?.confirmationRequired) && <OfferConfirmation cart={cart} csrfToken={token.current}
+        {!cart.fulfillment?.issue && (reviewOffer || cart.offer?.confirmationRequired) && <OfferConfirmation cart={cart} csrfToken={token.current}
           disabled={pending || readOnly} onConfirmed={current => {
             setCart(current); setReviewOffer(false); setLineErrors({}); setError("");
           }} onStale={loadCart} />}

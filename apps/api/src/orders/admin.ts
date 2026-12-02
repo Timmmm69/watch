@@ -1,6 +1,8 @@
 import { salesChannel } from "./views.js";
 import { randomUUID } from "node:crypto";
 import { reconcileOverpayment } from "../finance/coverage.js";
+import { reconcilePartnerSettlement } from "../finance/partner-settlement.js";
+import { partnerOwnsRole, readOrderRoles } from "../shop/fulfillment-roles.js";
 import type { Pool, PoolClient } from "pg";
 import { CommissionError, holdOrderCommissions, reverseOrderCommissions } from "../finance/commissions.js";
 import { NativeInventoryService, usesNativeInventory, type NativeReservation } from "../inventory/native.js";
@@ -74,8 +76,22 @@ export class AdminOrderService {
   async detail(id: string) {
     const row = (await this.pool.query<OrderRow>("SELECT * FROM orders WHERE id=$1", [id])).rows[0];
     if (!row) throw new OrderTransitionError("NOT_FOUND");
-    const fulfillment = (await this.pool.query(`SELECT recipient_name AS "recipientName",phone,address,comment,redacted_at AS "redactedAt"
-      FROM order_fulfillment_details WHERE order_id=$1`, [id])).rows[0] ?? null;
+    const roles = await readOrderRoles(this.pool, id);
+    const managedByPartner = !!roles?.fulfillerPartnerId;
+    const partnerStock = !!roles?.stockOwnerPartnerId;
+    const inFulfillment = ["PLACED", "CONFIRMED", "FULFILLING", "READY_FOR_PICKUP", "SHIPPED"].includes(row.status);
+    const requestedReturn = partnerStock && !managedByPartner && !inFulfillment &&
+      (await this.pool.query("SELECT 1 FROM returns WHERE order_id=$1 AND status='REQUESTED' LIMIT 1", [id])).rowCount === 1;
+    const canSeeContact = !managedByPartner && (!partnerStock || inFulfillment || requestedReturn);
+    let fulfillment = canSeeContact ? (await this.pool.query(`SELECT recipient_name AS "recipientName",phone,address,comment,redacted_at AS "redactedAt"
+      FROM order_fulfillment_details WHERE order_id=$1`, [id])).rows[0] ?? null : null;
+    if (partnerStock && fulfillment) {
+      const contact = fulfillment;
+      fulfillment = contact.redactedAt ? null : {
+        ...contact, phone: row.pickup_point && !requestedReturn ? null : contact.phone,
+        address: inFulfillment ? contact.address : null, comment: inFulfillment ? contact.comment : null
+      };
+    }
     const items = (await this.pool.query(`SELECT id,variant_id AS "variantId",sku_snapshot AS sku,title_snapshot AS title,
       attributes_snapshot AS attributes,quantity,unit_price_minor AS "unitPriceMinor",line_total_minor AS "lineTotalMinor",
       partner_commission_unit_snapshot_minor AS "partnerCommissionUnitMinor",supplier_settlement_unit_snapshot_minor AS "supplierSettlementUnitMinor",
@@ -88,7 +104,13 @@ export class AdminOrderService {
       i.source_status AS "sourceStatus",i.source_version AS "sourceVersion",i.last_successful_sync_at AS "lastSuccessfulSyncAt",
       i.last_successful_sync_run_id AS "lastSuccessfulSyncRunId"
       FROM inventory_reservations r LEFT JOIN inventory_items i ON i.variant_id=r.variant_id WHERE r.order_id=$1 ORDER BY r.id`, [id])).rows;
-    return { ...this.project(row), fulfillment, items, reservations: reservations.map((reservation) => ({ ...reservation,
+    const order = this.project(row);
+    const rolePartners = roles ? (await this.pool.query<{id: string; name: string}>(`
+      SELECT p.id, concat_ws(' ',u.first_name,u.last_name) AS name FROM partners p JOIN users u ON u.id=p.user_id
+      WHERE p.id=ANY($1::uuid[])`, [[...new Set(Object.values(roles).filter(id => !!id))]])).rows : [];
+    return { ...order, ...(roles ? { roles, rolePartners } : {}),
+      allowedTransitions: managedByPartner ? order.allowedTransitions.filter(target => target === "CANCELLED") : order.allowedTransitions,
+      fulfillment, items, reservations: reservations.map((reservation) => ({ ...reservation,
       allowedManualTargets: this.reconciliationMode === "MANUAL" && !usesNativeInventory(row) && reservation.economic_regime === "LEGACY_FIXED" && reservation.status === "ACTIVE"
         ? allowedReservationTargets[row.status] : [] })) };
   }
@@ -137,13 +159,18 @@ export class AdminOrderService {
     finally { client.release(); }
   }
 
-  async transition(id: string, actorUserId: string, target: OrderStatus, requestId?: string) {
+  async transition(id: string, actorUserId: string, target: OrderStatus, requestId?: string, asPartner = false) {
     if (target === "COMPLETED") throw new OrderTransitionError("SYSTEM_TRANSITION_ONLY");
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
       // Immutable Partner ownership lookup before the global Partner → Order lock order.
       const owner = (await client.query<OrderRow>("SELECT * FROM orders WHERE id=$1", [id])).rows[0];
+      const roles = owner ? await readOrderRoles(client, id) : undefined;
+      if (asPartner && !await partnerOwnsRole(client, actorUserId, roles?.fulfillerPartnerId))
+        throw new OrderTransitionError("NOT_FOUND");
+      if (!asPartner && roles?.fulfillerPartnerId && target !== "CANCELLED")
+        throw new OrderTransitionError("INVALID_ORDER_TRANSITION");
       if (owner?.partner_id_snapshot) await client.query("SELECT id FROM partners WHERE id=$1 FOR UPDATE", [owner.partner_id_snapshot]);
       const inventory = new NativeInventoryService(this.pool);
       const consume = target === "SHIPPED" || (target === "DELIVERED" && !!owner?.pickup_point);
@@ -190,7 +217,10 @@ export class AdminOrderService {
       [id, target, now, ...(target === "DELIVERED"
         ? [new Date(now.getTime() + (row.partner_hold_days_snapshot ?? this.holdDays) * 86400000)] : [])])).rows[0]!;
       if (target === "DELIVERED") await holdOrderCommissions(client,id,updated.completion_eligible_at!,now);
-      if (target === "CANCELLED" && usesNativeInventory(row)) await reconcileOverpayment(client,id,actorUserId,now);
+      if (target === "CANCELLED" && usesNativeInventory(row)) {
+        await reconcileOverpayment(client,id,actorUserId,now);
+        if (roles?.stockOwnerPartnerId) await reconcilePartnerSettlement(client, id, actorUserId, { kind: "CANCEL", id });
+      }
       if (target === "CANCELLED")
         await reverseOrderCommissions(client,id,`order:${id}:${target.toLowerCase()}`,now);
       await this.event(client, id, "ORDER_STATUS_CHANGED", `order:${id}:status:${target}`,

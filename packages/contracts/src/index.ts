@@ -6,6 +6,7 @@ export * from "./shop-settings.js";
 export * from "./partner-rules.js";
 export * from "./admin-partners.js";
 export * from "./owner-analytics.js";
+export * from "./fulfillment-roles.js";
 
 export const analyticsQuerySchema = z.object({
   from: z.string().datetime({ offset: true }),
@@ -123,6 +124,10 @@ export const cartResponseSchema = z.object({
   })).max(MAX_CART_LINES),
   totalMinor: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   canCheckout: z.boolean(),
+  fulfillment: z.object({
+    issue: z.enum(["SEPARATE_ORDERS", "PARTNER_FULFILLMENT_UNAVAILABLE"]).nullable(),
+    groups: z.array(z.object({ variantIds: z.array(z.uuid()), fulfiller: z.string(), paymentRecipient: z.string() }))
+  }).optional(),
   offer: z.object({ token: z.string().regex(/^[0-9a-f]{64}$/), confirmationRequired: z.boolean() }).optional(),
   purchaseContext: z.object({
     channel: z.enum(["DIRECT", "REFERRAL"]),
@@ -246,7 +251,8 @@ const observedFactSchema = z.object({ operationKey: z.string().uuid(),
 export const orderMoneyRequestSchema = observedFactSchema.extend({
   kind: z.enum(["RECEIPT", "REFUND", "CORRECTION"]),
   amountMinor: z.number().int().min(-2_000_000_000).max(2_000_000_000).refine(n => n !== 0),
-  correctsEntryId: z.string().uuid().optional(), obligationId: z.string().uuid().optional()
+  correctsEntryId: z.string().uuid().optional(), obligationId: z.string().uuid().optional(),
+  cashHolderPartnerId: z.uuid().transform(value => value.toLowerCase()).nullable().optional()
 }).strict();
 export const orderExpenseRequestSchema = observedFactSchema.extend({
   kind: z.enum(["DELIVERY", "PACKAGING", "PAYMENT_FEE", "OTHER"]),
@@ -261,7 +267,8 @@ export interface OrderFinanceResponse {
   currency?: string;
   cashMinor: number; retainedSalesMinor: number; outstandingMinor: number; covered: boolean;
   expensesMinor: number | null; expenseEntryCount: number; recordedExpensesMinor: number;
-  money: { id: string; kind: string; amountMinor: number; reference: string; occurredAt: string; actorUserId: string; correctsEntryId: string | null }[];
+  money: { id: string; kind: string; amountMinor: number; reference: string; occurredAt: string; actorUserId: string;
+    correctsEntryId: string | null; cashHolderPartnerId?: string | null }[];
   expenses: { id: string; kind: string; amountMinor: number; reference: string; occurredAt: string; actorUserId: string; correctsExpenseId: string | null }[];
   obligations: { id: string; kind: string; outstandingMinor: number }[];
 }
@@ -284,6 +291,7 @@ export function adminOrderTransitions(status: OrderStatus, pickup: boolean): rea
 export const adminOrderTransitionSchema = z.object({
   toStatus: orderStatusSchema, note: z.string().trim().max(500).optional()
 }).strict();
+export const partnerFulfillmentTransitionSchema = z.object({ target: z.enum(adminOrderTargets) }).strict();
 const queryBoolean = z.enum(["true", "false"]).transform((value) => value === "true").optional();
 export const adminOrderListQuerySchema = pageQuerySchema.extend({
   status: orderStatusSchema.optional(), number: z.string().trim().min(1).max(32).optional(),

@@ -3,6 +3,10 @@ import { partnerProductRuleInputSchema, partnerRulePreviewInputSchema, partnerSh
   previewPartnerReward, shopPreviewInputSchema, shopSettingsInputSchema } from "@watch/contracts";
 import { ShopSettingsConflict, type ShopSettingsService } from "./shop/settings.js";
 import { PartnerRulesError, type PartnerRulesService } from "./shop/partner-rules.js";
+import { FulfillmentRoleError, type FulfillmentRolesService } from "./shop/fulfillment-roles.js";
+import { PartnerSettlementError, type PartnerSettlementService } from "./finance/partner-settlement.js";
+import type { PartnerFulfillmentService } from "./orders/partner-fulfillment.js";
+import { partnerFulfillmentTransitionSchema, productFulfillmentInputSchema } from "@watch/contracts";
 import type { OwnerCatalogService } from "./catalog/owner.js";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { installSecurityRateLimits } from "./security/rate-limits.js";
@@ -79,6 +83,9 @@ export type InventoryApi = Pick<InventoryService, "listItems" | "listSyncRuns">;
 export interface AppDependencies {
   shopSettings?: ShopSettingsService;
   partnerRules?: PartnerRulesService;
+  fulfillmentRoles?: FulfillmentRolesService;
+  partnerFulfillment?: PartnerFulfillmentService;
+  partnerSettlement?: PartnerSettlementService;
   ownerCatalog?: OwnerCatalogService;
   money?: Pick<OrderMoneyService, "detail" | "record">;
   adminPartners?: Pick<AdminPartnerService, "list" | "detail" | "setStatus">;
@@ -118,7 +125,10 @@ export interface AppDependencies {
   webhook?: { secret: string; inbox: Pick<TelegramInbox, "insert"> };
 }
 
-export function createApp({ shopSettings, partnerRules, ownerCatalog, checkReadiness, logger = true, nativeCommerce = false, supportContact = "", trustedProxyIp, auth, legal, partner, referral, catalog, inventory, assets, cart, checkout, buyerCheckout, partnerCheckout, orders, returns, orderViews, earnings, payouts, webhook, analytics, adminPartners, money }: AppDependencies) {
+export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partnerFulfillment, partnerSettlement, ownerCatalog,
+  checkReadiness, logger = true, nativeCommerce = false, supportContact = "", trustedProxyIp, auth, legal, partner, referral,
+  catalog, inventory, assets, cart, checkout, buyerCheckout, partnerCheckout, orders, returns, orderViews,
+  earnings, payouts, webhook, analytics, adminPartners, money }: AppDependencies) {
   const app = Fastify({
     logger: logger ? { redact: ["req.headers.cookie", "req.headers.authorization", "req.headers['x-csrf-token']", "req.headers['x-telegram-bot-api-secret-token']", "res.headers['set-cookie']"] } : false,
     trustProxy: trustedProxyIp ? [trustedProxyIp] : false,
@@ -202,6 +212,25 @@ export function createApp({ shopSettings, partnerRules, ownerCatalog, checkReadi
       partner ? partner.loadState(userId) : Promise.resolve<PartnerState>({ partner: null, partnerTermsReacceptRequired: false });
     const partnerProgramEnabled = async () => (await shopSettings?.presentation())?.partnersEnabled !== false;
     const payoutConfiguration = async () => await payouts?.currentConfiguration?.() ?? payouts?.configuration;
+    const fulfillmentResponse = async (request: FastifyRequest, reply: FastifyReply, work: () => Promise<unknown>) => {
+      reply.header("Cache-Control", "no-store");
+      try { return await work(); }
+      catch (error) {
+        if (!(error instanceof FulfillmentRoleError || error instanceof PartnerSettlementError
+          || error instanceof OrderTransitionError || error instanceof ReturnError)) throw error;
+        return reply.code(error.code === "NOT_FOUND" ? 404 : error.code === "VALIDATION_ERROR" ? 400
+          : error.code === "INTERNAL_INVARIANT_VIOLATION" ? 500 : 409)
+          .send({ error: { code: error.code, message: error.code, details: {}, requestId: request.id } });
+      }
+    };
+    const fulfillmentId = (request: FastifyRequest) => {
+      const id = (request.params as { id?: string }).id;
+      if (!validUuid(id)) throw new FulfillmentRoleError("NOT_FOUND");
+      return id!.toLowerCase();
+    };
+    const invalidFulfillment = (request: FastifyRequest, reply: FastifyReply) =>
+      reply.code(400).header("Cache-Control", "no-store")
+        .send({ error: { code: "VALIDATION_ERROR", message: "Invalid request", details: {}, requestId: request.id } });
     const isOwner = (current: NonNullable<FastifyRequest["auth"]>) =>
       Boolean(shopSettings && current.user.telegramUserId === auth.ownerTelegramId && isAdmin(current, auth.adminIds()));
     if (shopSettings && auth.ownerTelegramId) {
@@ -267,6 +296,66 @@ export function createApp({ shopSettings, partnerRules, ownerCatalog, checkReadi
           return respond(request, reply, () => partnerRules.updateProduct(request.auth!.user.id, id.toLowerCase(), input.data));
         });
       }
+      if (fulfillmentRoles) {
+        const route = "/api/v1/admin/products/:id/fulfillment-roles";
+        app.get(route, { preHandler: [requireSession, requireOwner] }, (request, reply) =>
+          fulfillmentResponse(request, reply, () => fulfillmentRoles.get(fulfillmentId(request))));
+        app.put(route, { preHandler: [requireSession, requireOwner, requireCsrf] }, (request, reply) => {
+          const parsed = productFulfillmentInputSchema.safeParse(request.body);
+          if (!parsed.success) return invalidFulfillment(request, reply);
+          return fulfillmentResponse(request, reply, () => fulfillmentRoles.set(fulfillmentId(request), parsed.data));
+        });
+      }
+      if (partnerSettlement) {
+        const route = "/api/v1/admin/orders/:id/partner-settlement";
+        app.get(route, { preHandler: [requireSession, requireOwner] }, (request, reply) =>
+          fulfillmentResponse(request, reply, () => partnerSettlement.get(fulfillmentId(request))));
+        app.post(route, { preHandler: [requireSession, requireOwner, requireCsrf] }, (request, reply) =>
+          fulfillmentResponse(request, reply, () => partnerSettlement.confirm(request.auth!.user.id, fulfillmentId(request), request.body)));
+      }
+    }
+    if (partnerFulfillment && orders && returns) {
+      const base = "/api/v1/partner/fulfillment";
+      const write = [requireSession, requireCsrf];
+      app.get(base, { preHandler: requireSession }, (request, reply) =>
+        fulfillmentResponse(request, reply, () => partnerFulfillment.overview(request.auth!.user.id)));
+      app.get(`${base}/orders/:id`, { preHandler: requireSession }, (request, reply) =>
+        fulfillmentResponse(request, reply, () => partnerFulfillment.order(request.auth!.user.id, fulfillmentId(request))));
+      app.get(`${base}/stock/:id`, { preHandler: requireSession }, (request, reply) =>
+        fulfillmentResponse(request, reply, () => partnerFulfillment.stock(request.auth!.user.id, fulfillmentId(request))));
+      app.post(`${base}/orders/:id/transition`, { preHandler: write }, (request, reply) => {
+        const parsed = partnerFulfillmentTransitionSchema.safeParse(request.body);
+        if (!parsed.success) return invalidFulfillment(request, reply);
+        return fulfillmentResponse(request, reply, async () => {
+          const result = await orders.transition(fulfillmentId(request), request.auth!.user.id, parsed.data.target, request.id, true);
+          return { id: result.id, status: result.status };
+        });
+      });
+      app.post(`${base}/orders/:id/returns`, { preHandler: write }, (request, reply) =>
+        fulfillmentResponse(request, reply, async () => {
+          const parsed = adminReturnCreateRequestSchema.safeParse({ ...(request.body as object), orderId: fulfillmentId(request) });
+          const key = request.headers["idempotency-key"];
+          if (!parsed.success || typeof key !== "string") return invalidFulfillment(request, reply);
+          const result = await returns.create(request.auth!.user.id, parsed.data, request.id, key, true);
+          return { id: result.id, status: result.status };
+        }));
+      app.post(`${base}/returns/:id/complete`, { preHandler: write }, (request, reply) => {
+        const parsed = adminReturnCompleteRequestSchema.safeParse(request.body ?? {});
+        if (!parsed.success) return invalidFulfillment(request, reply);
+        return fulfillmentResponse(request, reply, async () => {
+          const result = await returns.complete(fulfillmentId(request), request.auth!.user.id, request.id, parsed.data.note, true);
+          return { id: result.id, status: result.status };
+        });
+      });
+      const inspect = returns.inspect?.bind(returns);
+      if (inspect) app.post(`${base}/returns/:id/inspect`, { preHandler: write }, (request, reply) => {
+        const parsed = adminReturnInspectionSchema.safeParse(request.body);
+        if (!parsed.success) return invalidFulfillment(request, reply);
+        return fulfillmentResponse(request, reply, async () => {
+          const result = await inspect(fulfillmentId(request), request.auth!.user.id, parsed.data, request.id, true);
+          return { id: result.id, status: result.status };
+        });
+      });
     }
     if (auth.botToken) app.post("/api/v1/auth/telegram", { bodyLimit: 17_000 }, async (request, reply) => {
       const body = request.body;

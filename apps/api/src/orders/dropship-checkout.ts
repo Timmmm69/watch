@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { fulfillmentRolesAvailable, partnerRole, readProductFulfillmentRoles } from "../shop/fulfillment-roles.js";
 import { lockShopSettings, shopCheckoutProfile } from "../shop/settings.js";
 import { currentPartnerRules } from "../shop/partner-rules.js";
 import type { LegalDocumentRef, LegalDocumentType } from "@watch/config";
@@ -87,6 +88,11 @@ export class DropshipCheckoutService {
         WHERE v.id=ANY($1::uuid[]) ORDER BY v.id`, [ids])).rows;
       if (commercial.length !== ids.length || commercial.some((row) => row.status !== "ACTIVE" || row.product_status !== "ACTIVE"
         || row.supplier_status !== "ACTIVE" || row.dropship_price_minor === null)) throw new CheckoutError("CART_CHANGED", { reason: "ITEM_UNAVAILABLE" });
+      if (this.configurableShop && await fulfillmentRolesAvailable(client)) {
+        const roles = await readProductFulfillmentRoles(client, commercial.map(row => row.product_id));
+        if ([...roles.values()].some(partnerRole))
+          throw new CheckoutError("CART_CHANGED", { reason: "USE_RETAIL_FOR_PARTNER_STOCK" });
+      }
       if (commercial.some((row) => row.currency !== this.currency) || new Set(commercial.map((row) => row.supplier_id)).size !== 1)
         throw new CheckoutError("INTERNAL_INVARIANT_VIOLATION");
       if (commercial.some((row, i) => row.dropship_price_minor !== request.items[i]!.expectedDropshipPriceMinor)) {

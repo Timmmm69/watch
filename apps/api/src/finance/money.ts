@@ -4,6 +4,8 @@ import { orderMoneyRequestSchema, orderExpenseRequestSchema, orderExpenseReviewR
 import { usesNativeInventory } from "../inventory/native.js";
 import { orderMoneyCoverage, reconcileOverpayment } from "./coverage.js";
 import { lockShopSettings } from "../shop/settings.js";
+import { readOrderRoles } from "../shop/fulfillment-roles.js";
+import { reconcilePartnerSettlement } from "./partner-settlement.js";
 
 export class MoneyError extends Error {
   constructor(readonly code: string) { super(code); }
@@ -26,7 +28,8 @@ export class OrderMoneyService {
       const result = { ...coverage, currency: order.currency, recordedExpensesMinor: total, expenseEntryCount: expenses.length,
         expensesMinor: review?.expense_entry_count === expenses.length && review.reviewed_total_minor === total ? total : null,
         money: money.map(row => ({ id: row.id, kind: row.kind, amountMinor: row.amount_minor, reference: row.reference,
-          occurredAt: row.occurred_at.toISOString(), actorUserId: row.actor_user_id, correctsEntryId: row.corrects_entry_id })),
+          occurredAt: row.occurred_at.toISOString(), actorUserId: row.actor_user_id, correctsEntryId: row.corrects_entry_id,
+          ...(Object.hasOwn(row, "cash_holder_partner_id") ? { cashHolderPartnerId: row.cash_holder_partner_id } : {}) })),
         expenses: expenses.map(row => ({ id: row.id, kind: row.kind, amountMinor: row.amount_minor, reference: row.reference,
           occurredAt: row.occurred_at.toISOString(), actorUserId: row.actor_user_id, correctsExpenseId: row.corrects_expense_id })) };
       await client.query("COMMIT"); return result;
@@ -56,15 +59,22 @@ export class OrderMoneyService {
       if ("occurredAt" in data && new Date(data.occurredAt) > now) throw new MoneyError("VALIDATION_ERROR");
       let table: string; let fields: Record<string, unknown>;
       const common = { order_id: orderId, actor_user_id: actor, reason: data.reason };
+      const roles = mode === "money" ? await readOrderRoles(client, orderId) : undefined;
       if (mode === "money") {
         const d = orderMoneyRequestSchema.parse(data); table = "order_money_entries";
+        const requestedHolder = d.cashHolderPartnerId;
+        const recipient = roles?.paymentRecipientPartnerId ?? null;
+        let cashHolderPartnerId = requestedHolder === undefined ? recipient : requestedHolder;
+        if (cashHolderPartnerId !== recipient) throw new MoneyError("INVALID_MONEY_FACT");
         if (d.kind === "CORRECTION" && d.correctsEntryId) {
-          const original = (await client.query("SELECT obligation_id FROM order_money_entries WHERE id=$1 AND order_id=$2", [d.correctsEntryId, orderId])).rows[0];
+          const original = (await client.query("SELECT * FROM order_money_entries WHERE id=$1 AND order_id=$2", [d.correctsEntryId, orderId])).rows[0];
           if (!original || (d.obligationId && d.obligationId !== original.obligation_id)) throw new MoneyError("INVALID_MONEY_FACT");
           d.obligationId = original.obligation_id ?? undefined;
+          cashHolderPartnerId = original.cash_holder_partner_id ?? null;
         }
         fields = { ...common, kind: d.kind, amount_minor: d.amountMinor, reference: d.reference,
-          occurred_at: new Date(d.occurredAt), corrects_entry_id: d.correctsEntryId ?? null, obligation_id: d.obligationId ?? null };
+          occurred_at: new Date(d.occurredAt), corrects_entry_id: d.correctsEntryId ?? null, obligation_id: d.obligationId ?? null,
+          ...(roles?.stockOwnerPartnerId ? { cash_holder_partner_id: cashHolderPartnerId } : {}) };
         if ((d.kind === "RECEIPT" && (d.amountMinor <= 0 || d.correctsEntryId || d.obligationId))
           || (d.kind === "REFUND" && (d.amountMinor >= 0 || !d.obligationId || d.correctsEntryId))
           || (d.kind === "CORRECTION" && !d.correctsEntryId)) throw new MoneyError("VALIDATION_ERROR");
@@ -84,11 +94,13 @@ export class OrderMoneyService {
       } else {
         const columns = ["id", "operation_key", ...Object.keys(fields), ... (mode === "review" ? ["occurred_at"] : [])];
         const values = [randomUUID(), data.operationKey, ...Object.values(fields), ...(mode === "review" ? [now] : [])];
-        await client.query(`INSERT INTO ${table} (${columns.join(",")}) VALUES (${values.map((_, i) => `$${i+1}`).join(",")})`, values);
+        const inserted = await client.query(`INSERT INTO ${table} (${columns.join(",")}) VALUES (${values.map((_, i) => `$${i+1}`).join(",")}) RETURNING id`, values);
         if (mode === "money") {
           const facts = await orderMoneyCoverage(client, orderId);
           if (Math.abs(facts.cashMinor) > 2_000_000_000) throw new MoneyError("MONEY_LIMIT_EXCEEDED");
           await reconcileOverpayment(client, orderId, actor, now);
+          if (roles?.stockOwnerPartnerId)
+            await reconcilePartnerSettlement(client, orderId, actor, { kind: "MONEY", id: inserted.rows[0]!.id });
         }
         if (mode === "expense") {
           const sum = Number((await client.query("SELECT sum(amount_minor)::text AS amount FROM order_direct_expenses WHERE order_id=$1", [orderId])).rows[0].amount);

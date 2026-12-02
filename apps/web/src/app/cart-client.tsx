@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { CartView } from "@watch/contracts";
 
 type CartLine = { variantId: string; productId: string; slug: string; title: string; sku: string;
   quantity: number; priceMinor: number; lineTotalMinor: number; availability: string; issues: string[] };
@@ -11,7 +12,7 @@ type PurchaseContext = { channel: "DIRECT" | "REFERRAL"; touchId: string | null;
   referralProductId: string | null; partnerDisplayName: string | null; available?: boolean };
 type ReferralOffer = Omit<PurchaseContext, "channel">;
 export type ContextualCart = Cart & { purchaseContext?: PurchaseContext; pendingReferral?: ReferralOffer | null;
-  offer?: { token: string; confirmationRequired: boolean } };
+  offer?: { token: string; confirmationRequired: boolean }; fulfillment?: CartView["fulfillment"] };
 const messages: Record<string, string> = {
   ITEM_UNAVAILABLE: "Этот товар больше нельзя заказать. Удалите его из корзины.", PRODUCT_NOT_ACTIVE: "Этот товар больше нельзя заказать. Удалите его из корзины.",
   VARIANT_NOT_ACTIVE: "Выбранный вариант товара больше недоступен. Удалите его из корзины.", OUT_OF_STOCK: "Недостаточно товара в наличии. Уменьшите количество или удалите позицию.",
@@ -22,6 +23,26 @@ const messages: Record<string, string> = {
   AUTH_REQUIRED: "Откройте приложение заново через Telegram.", SESSION_EXPIRED: "Откройте приложение заново через Telegram."
 };
 const money = (minor: number, currency: string) => new Intl.NumberFormat("ru-BY", { style: "currency", currency }).format(minor / 100);
+
+export function CartFulfillmentSummary({ cart }: { cart: ContextualCart }) {
+  const fulfillment = cart.fulfillment;
+  if (!fulfillment) return null;
+  return <section className="app-panel my-4 space-y-2" aria-label="Получение и оплата заказа">
+    {fulfillment.issue === "SEPARATE_ORDERS" && <p role="alert" className="text-warning">
+      Оформите отдельный заказ для каждой группы. Товары из разных групп хранятся, выдаются или оплачиваются у разных участников.
+      Оставьте одну группу в корзине, затем добавьте остальные товары для следующего заказа.
+    </p>}
+    {fulfillment.issue === "PARTNER_FULFILLMENT_UNAVAILABLE" && <p role="alert" className="text-warning">
+      Партнёрский товар временно недоступен для заказа. Обновите корзину позже или удалите эти позиции.
+    </p>}
+    <ul className="space-y-2">{fulfillment.groups.map(group => <li key={group.variantIds[0]}>
+      {fulfillment.groups.length > 1 && <p className="font-medium">{cart.items
+        .filter(item => group.variantIds.includes(item.variantId)).map(item => item.title).join(", ")}</p>}
+      <p>Передаёт товар — {group.fulfiller}</p>
+      <p>Принимает оплату — {group.paymentRecipient}</p>
+    </li>)}</ul>
+  </section>;
+}
 
 export function OfferConfirmation({ cart, csrfToken, disabled, onConfirmed, onStale }: {
   cart: ContextualCart; csrfToken: string; disabled: boolean;
@@ -208,6 +229,7 @@ export function CartScreen({ csrfToken }: { csrfToken: string }) {
     {cart?.items.length === 0 && <section className="py-10"><p className="text-xl">В корзине пока нет товаров.</p>
       <Link href="/shop" className="mt-5 inline-flex min-h-11 items-center rounded-lg bg-primary text-on-primary px-4">Выбрать товары</Link></section>}
     {cart && cart.items.length > 0 && <>
+      <CartFulfillmentSummary cart={cart} />
       <ul className="space-y-4">{cart.items.map((item) => <li key={item.variantId} className="app-panel">
         <h2 className="text-lg font-semibold"><Link href={`/shop?product=${encodeURIComponent(item.slug)}`}>{item.title}</Link></h2>
         <p className="text-sm text-muted">Артикул: {item.sku}</p>
@@ -225,7 +247,7 @@ export function CartScreen({ csrfToken }: { csrfToken: string }) {
           {pending.has(item.variantId) && <span role="status" className="animate-pulse">Сохранение…</span>}
         </div>
       </li>)}</ul>
-      {cart.offer?.confirmationRequired && <OfferConfirmation cart={cart} csrfToken={csrfToken}
+      {!cart.fulfillment?.issue && cart.offer?.confirmationRequired && <OfferConfirmation cart={cart} csrfToken={csrfToken}
         disabled={contextPending || readOnly || pending.size > 0} onConfirmed={() => { void refresh(); }} onStale={refresh} />}
       <button type="button" disabled={contextPending || readOnly || pending.has("clear")} className="mt-4 min-h-11 underline disabled:opacity-40"
         onClick={() => void mutate("clear", undefined, true)}>{pending.has("clear") ? "Очистка…" : "Очистить корзину"}</button>
