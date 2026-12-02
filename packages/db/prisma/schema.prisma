@@ -224,6 +224,7 @@ model ShopSetting {
   currency        String       @db.VarChar(3)
   timezone        String       @db.VarChar(80)
   fulfillment     String       @db.VarChar(12)
+  pickupPoints    Json         @default("[]") @map("pickup_points") @db.JsonB
   partnersEnabled Boolean      @map("partners_enabled")
   effectiveAt     DateTime     @map("effective_at") @db.Timestamptz(6)
   changedBy       String       @map("changed_by") @db.Uuid
@@ -466,6 +467,7 @@ enum OrderStatus {
   COMPLETED
   CANCELLED
   DELIVERY_FAILED
+  READY_FOR_PICKUP
 }
 
 enum EconomicRegime {
@@ -588,6 +590,8 @@ model Order {
   completionEligibleAt      DateTime?        @map("completion_eligible_at") @db.Timestamptz(6)
   confirmedAt               DateTime?        @map("confirmed_at") @db.Timestamptz(6)
   fulfillingAt              DateTime?        @map("fulfilling_at") @db.Timestamptz(6)
+  pickupPoint               Json?            @map("pickup_point") @db.JsonB
+  pickupReadyAt             DateTime?        @map("pickup_ready_at") @db.Timestamptz(6)
   shippedAt                 DateTime?        @map("shipped_at") @db.Timestamptz(6)
   deliveredAt               DateTime?        @map("delivered_at") @db.Timestamptz(6)
   completedAt               DateTime?        @map("completed_at") @db.Timestamptz(6)

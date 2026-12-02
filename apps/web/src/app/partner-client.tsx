@@ -87,7 +87,9 @@ export function PartnerOnboarding({ auth, onAccepted }: { auth: PartnerAuth; onA
   </section>;
 }
 
-export function PartnerDashboard({ auth, onAccepted }: { auth: PartnerAuth; onAccepted: (auth: PartnerAuth) => void }) {
+export function PartnerDashboard({ auth, onAccepted, partnersEnabled = true }: {
+  auth: PartnerAuth; onAccepted: (auth: PartnerAuth) => void; partnersEnabled?: boolean;
+}) {
   const router = useRouter();
   const [link, setLink] = useState(""), [error, setError] = useState(""), [pending, setPending] = useState(false);
   const [orders, setOrders] = useState<{ publicNumber: string; status: string; totalMinor: number; currency: string }[] | null>(null);
@@ -103,7 +105,7 @@ export function PartnerDashboard({ auth, onAccepted }: { auth: PartnerAuth; onAc
     return () => controller.abort();
   }, [auth.partner?.id, retry]);
   const getLink = async () => {
-    if (pending || blocked || auth.partnerTermsReacceptRequired) return;
+    if (pending || blocked || !partnersEnabled || auth.partnerTermsReacceptRequired) return;
     setPending(true); setError("");
     try {
       const response = await fetch("/api/v1/partner/referral-links", { method: "POST", credentials: "same-origin", cache: "no-store",
@@ -119,18 +121,18 @@ export function PartnerDashboard({ auth, onAccepted }: { auth: PartnerAuth; onAc
     <h1>Партнёрский кабинет</h1>
     {!auth.partner ? <PartnerOnboarding auth={auth} onAccepted={onAccepted} /> : <>
       {blocked && <p role="status" className="rounded bg-warning-soft text-warning p-4">Новые заказы и заявки на выплату недоступны. Историю заказов и начислений можно посмотреть. Чтобы уточнить причину ограничения, напишите в поддержку.</p>}
-      {!blocked && auth.partnerTermsReacceptRequired && <><p role="alert">{auth.nativeCommerce ? "Для новых заказов и выплат примите текущие условия." : "Для новых ссылок и выплат примите текущие условия."}</p><PartnerOnboarding auth={auth} onAccepted={onAccepted} /></>}
+      {partnersEnabled && !blocked && auth.partnerTermsReacceptRequired && <><p role="alert">{auth.nativeCommerce ? "Для новых заказов и выплат примите текущие условия." : "Для новых ссылок и выплат примите текущие условия."}</p><PartnerOnboarding auth={auth} onAccepted={onAccepted} /></>}
       <nav aria-label="Партнёрский кабинет" className="flex flex-wrap gap-5">
          <Link href="/shop">Выбрать часы</Link><Link href="/partner/orders">Заказы</Link><Link href="/partner/earnings">Доходы</Link><Link href="/partner/payouts">Выплаты</Link>
       </nav>
       <ShopContact contact={auth.supportContact} label="Поддержка партнёров" />
-      {!blocked && <section className="app-panel space-y-3"><h2 className="text-lg font-bold">Два способа продажи</h2><p>Оформите заказ клиенту сами: вы укажете согласованную цену и получателя. Или поделитесь реферальной ссылкой: покупатель оформит заказ по розничной цене магазина, а комиссия будет учтена отдельно.</p><Link className="app-button app-button-primary" href="/shop?mode=partner">Оформить заказ клиенту</Link><Link className="ml-4 inline-flex min-h-11 items-center underline" href="/shop?mode=partner">Открыть ссылки и материалы</Link></section>}
+      {partnersEnabled && !blocked && <section className="app-panel space-y-3"><h2 className="text-lg font-bold">Два способа продажи</h2><p>Оформите заказ клиенту сами: вы укажете согласованную цену и получателя. Или поделитесь реферальной ссылкой: покупатель оформит заказ по розничной цене магазина, а комиссия будет учтена отдельно.</p><Link className="app-button app-button-primary" href="/shop?mode=partner">Оформить заказ клиенту</Link><Link className="ml-4 inline-flex min-h-11 items-center underline" href="/shop?mode=partner">Открыть ссылки и материалы</Link></section>}
       <PartnerEarnings compact blocked={blocked} />
-      <section aria-label="Партнёрская ссылка" className="app-panel"><h2 className="text-lg font-bold">Ваша ссылка на магазин</h2>
+      {partnersEnabled && <section aria-label="Партнёрская ссылка" className="app-panel"><h2 className="text-lg font-bold">Ваша ссылка на магазин</h2>
         <button className="app-button app-button-primary mt-3 min-h-11 px-4 disabled:opacity-40" disabled={pending || blocked || !!auth.partnerTermsReacceptRequired} onClick={() => void getLink()}>Получить ссылку</button>
         {link && <><p className="mt-3 break-all">{link}</p><button className="min-h-11 underline" onClick={() => { void navigator.clipboard.writeText(link).catch(() => setError("Не удалось скопировать. Скопируйте показанную ссылку вручную.")); }}>Скопировать ссылку</button></>}
         {error && <p role="alert">{error}</p>}
-      </section>
+      </section>}
       <section id="orders" className="app-panel"><h2 className="text-lg font-bold">Последние заказы</h2>
         {ordersError ? <><p role="alert">Не удалось загрузить заказы.</p><button className="min-h-11 underline" onClick={() => setRetry((n) => n + 1)}>Повторить</button></>
            : orders === null ? <p role="status">Загрузка заказов…</p> : !orders.length ? <p>Заказов пока нет</p> : <ul>{orders.map((order) => <li className="mt-3" key={order.publicNumber}><Link className="inline-flex min-h-11 items-center underline" href={`/partner/orders/${encodeURIComponent(order.publicNumber)}`}>{order.publicNumber}</Link> · {orderStatuses[order.status] ?? order.status} · {new Intl.NumberFormat("ru-BY", { style: "currency", currency: order.currency }).format(order.totalMinor / 100)}</li>)}</ul>}

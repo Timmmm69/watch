@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import type { ShopPresentation, ShopSettings, ShopSettingsInput } from "@watch/contracts";
+import type { ShopPickupPoint, ShopPresentation, ShopSettings, ShopSettingsInput } from "@watch/contracts";
 import { inventoryTransaction } from "../inventory/native.js";
 
 const profileLock = "SELECT pg_advisory_xact_lock(1463899203,3)";
@@ -14,6 +14,7 @@ interface ShopRow {
   currency: string;
   timezone: string;
   fulfillment: ShopSettings["fulfillment"];
+  pickup_points: ShopPickupPoint[];
   partners_enabled: boolean;
   effective_at: Date;
 }
@@ -39,10 +40,16 @@ export async function shopPartnersEnabled(db: Queryable): Promise<boolean> {
   return result.rows[0]?.partners_enabled ?? true;
 }
 
+export async function shopCheckoutProfile(db: Queryable) {
+  return (await db.query<Pick<ShopRow, "currency" | "fulfillment" | "partners_enabled" | "pickup_points">>(
+    "SELECT currency,fulfillment,partners_enabled,pickup_points FROM shop_settings WHERE singleton_id = 1"
+  )).rows[0];
+}
+
 function readRow(row: ShopRow): ShopSettings {
   return {
     version: row.version, shopName: row.shop_name, catalogLabel: row.catalog_label,
-    currency: row.currency, timezone: row.timezone, fulfillment: row.fulfillment,
+    currency: row.currency, timezone: row.timezone, fulfillment: row.fulfillment, pickupPoints: row.pickup_points,
     partnersEnabled: row.partners_enabled, effectiveAt: row.effective_at.toISOString(),
   };
 }
@@ -56,15 +63,16 @@ export class ShopSettingsService {
     const supplier = (await db.query<{ name: string }>("SELECT name FROM suppliers WHERE status = 'ACTIVE' LIMIT 1")).rows[0];
     return {
       version: 0, effectiveAt: null, shopName: supplier?.name.slice(0, 120) ?? "Watch", catalogLabel: "Часы",
-      currency: this.currency, timezone: this.timezone, fulfillment: "DELIVERY", partnersEnabled: true,
+      currency: this.currency, timezone: this.timezone, fulfillment: "DELIVERY", pickupPoints: [], partnersEnabled: true,
     };
   }
 
   async presentation(): Promise<ShopPresentation | undefined> {
     const row = (await this.pool.query<ShopRow>("SELECT * FROM shop_settings WHERE singleton_id = 1")).rows[0];
     if (!row) return undefined;
-    const { version, effectiveAt, ...settings } = readRow(row);
-    return settings;
+    const { version, effectiveAt, pickupPoints, ...settings } = readRow(row);
+    return { ...settings, pickupPoints: settings.fulfillment === "DELIVERY" ? [] :
+      pickupPoints?.filter(point => point.enabled).map(({ enabled, ...point }) => point) };
   }
 
   async update(actor: string, input: ShopSettingsInput): Promise<ShopSettings> {
@@ -78,13 +86,14 @@ export class ShopSettingsService {
         await this.changeCurrency(client, previous.currency, input.currency, now);
       }
       const result = await client.query<ShopRow>(`INSERT INTO shop_settings
-        (singleton_id, version, shop_name, catalog_label, currency, timezone, fulfillment, partners_enabled, effective_at, changed_by)
-        VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (singleton_id) DO UPDATE SET
+        (singleton_id, version, shop_name, catalog_label, currency, timezone, fulfillment, partners_enabled, effective_at, changed_by, pickup_points)
+        VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (singleton_id) DO UPDATE SET
           version=EXCLUDED.version, shop_name=EXCLUDED.shop_name, catalog_label=EXCLUDED.catalog_label,
           currency=EXCLUDED.currency, timezone=EXCLUDED.timezone, fulfillment=EXCLUDED.fulfillment,
-          partners_enabled=EXCLUDED.partners_enabled, effective_at=EXCLUDED.effective_at, changed_by=EXCLUDED.changed_by
+          partners_enabled=EXCLUDED.partners_enabled, effective_at=EXCLUDED.effective_at, changed_by=EXCLUDED.changed_by,
+          pickup_points=EXCLUDED.pickup_points
         RETURNING *`, [previous.version + 1, input.shopName, input.catalogLabel, input.currency,
-        input.timezone, input.fulfillment, input.partnersEnabled, now, actor]);
+        input.timezone, input.fulfillment, input.partnersEnabled, now, actor, JSON.stringify(input.pickupPoints ?? previous.pickupPoints ?? [])]);
       const next = readRow(result.rows[0]!);
       await client.query(`INSERT INTO audit_logs(id,actor_user_id,action,entity_type,entity_id,metadata)
         VALUES($1,$2,'SHOP_SETTINGS_CHANGED','ShopSettings','1',$3)`, [randomUUID(), actor, JSON.stringify({ previous, next })]);

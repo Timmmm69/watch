@@ -4,8 +4,8 @@ import { reconcileOverpayment } from "../finance/coverage.js";
 import type { Pool, PoolClient } from "pg";
 import { CommissionError, holdOrderCommissions, reverseOrderCommissions } from "../finance/commissions.js";
 import { NativeInventoryService, usesNativeInventory, type NativeReservation } from "../inventory/native.js";
-import { allowedAdminOrderTransitions, allowedReservationTargets, reservationReconcileSchema,
-  type ReservationReconcileRequest, type AdminOrderListQuery, type OrderStatus } from "@watch/contracts";
+import { adminOrderTransitions, allowedReservationTargets, reservationReconcileSchema,
+  type ReservationReconcileRequest, type AdminOrderListQuery, type OrderStatus, type PickupPoint } from "@watch/contracts";
 
 export class OrderTransitionError extends Error {
   constructor(readonly code: "NOT_FOUND" | "INVALID_ORDER_TRANSITION" | "SYSTEM_TRANSITION_ONLY" | "INTERNAL_INVARIANT_VIOLATION"
@@ -15,13 +15,14 @@ interface OrderRow {
   id: string; public_number: string; status: OrderStatus; currency: string; total_minor: number;
   partner_id_snapshot: string | null; attribution_touch_id: string | null; commission_eligible_snapshot: boolean;
   created_at: Date; updated_at: Date; confirmed_at: Date | null; fulfilling_at: Date | null; shipped_at: Date | null;
+  pickup_point?: PickupPoint | null; pickup_ready_at?: Date | null;
   delivered_at: Date | null; completed_at: Date | null; cancelled_at: Date | null; delivery_failed_at: Date | null;
   completion_eligible_at: Date | null;
   origin: string; economic_regime: string; inventory_mode?: string | null;
 }
 const timestampColumns = {
   CONFIRMED: "confirmed_at", FULFILLING: "fulfilling_at", SHIPPED: "shipped_at", DELIVERED: "delivered_at",
-  CANCELLED: "cancelled_at", DELIVERY_FAILED: "delivery_failed_at"
+  CANCELLED: "cancelled_at", DELIVERY_FAILED: "delivery_failed_at", READY_FOR_PICKUP: "pickup_ready_at"
 } as const;
 
 export class AdminOrderService {
@@ -29,18 +30,19 @@ export class AdminOrderService {
     private readonly reconciliationMode: "MANUAL" | "NONE" = "MANUAL") {}
 
   private project(row: OrderRow, now = new Date()) {
-    const stateAt = row.shipped_at ?? row.fulfilling_at ?? row.confirmed_at ?? row.created_at;
+    const stateAt = row.shipped_at ?? row.pickup_ready_at ?? row.fulfilling_at ?? row.confirmed_at ?? row.created_at;
     return { id: row.id, publicNumber: row.public_number, status: row.status, currency: row.currency, totalMinor: row.total_minor,
       salesChannel: salesChannel(row), economicRegime: row.economic_regime, nativeInventory: usesNativeInventory(row),
       partnerIdSnapshot: row.partner_id_snapshot, attributionTouchId: row.attribution_touch_id,
       commissionEligibleSnapshot: row.commission_eligible_snapshot,
       createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
       completionEligibleAt: row.completion_eligible_at?.toISOString() ?? null,
-      allowedTransitions: allowedAdminOrderTransitions[row.status],
-      overdue: this.overdueSeconds !== undefined && ["PLACED", "CONFIRMED", "FULFILLING", "SHIPPED"].includes(row.status)
+      allowedTransitions: adminOrderTransitions(row.status, !!row.pickup_point),
+      ...(row.pickup_point ? { pickupPoint: row.pickup_point } : {}),
+      overdue: this.overdueSeconds !== undefined && ["PLACED", "CONFIRMED", "FULFILLING", "READY_FOR_PICKUP", "SHIPPED"].includes(row.status)
         && now.getTime() - stateAt.getTime() >= this.overdueSeconds * 1000,
       timeline: [{ status: "PLACED", at: row.created_at.toISOString() },
-        ...Object.entries({ CONFIRMED: row.confirmed_at, FULFILLING: row.fulfilling_at, SHIPPED: row.shipped_at,
+        ...Object.entries({ CONFIRMED: row.confirmed_at, FULFILLING: row.fulfilling_at, READY_FOR_PICKUP: row.pickup_ready_at, SHIPPED: row.shipped_at,
           DELIVERED: row.delivered_at, COMPLETED: row.completed_at, CANCELLED: row.cancelled_at, DELIVERY_FAILED: row.delivery_failed_at })
           .flatMap(([status, at]) => at ? [{ status, at: at.toISOString() }] : [])] };
   }
@@ -57,7 +59,7 @@ export class AdminOrderService {
     if (query.dateTo) add("o.created_at <= ?", query.dateTo);
     if (query.overdue) {
       if (this.overdueSeconds === undefined) predicates.push("false");
-      else add("o.status IN ('PLACED','CONFIRMED','FULFILLING','SHIPPED') AND COALESCE(o.shipped_at,o.fulfilling_at,o.confirmed_at,o.created_at) <= now() - ? * interval '1 second'", this.overdueSeconds);
+      else add("o.status::text IN ('PLACED','CONFIRMED','FULFILLING','READY_FOR_PICKUP','SHIPPED') AND COALESCE(o.shipped_at,(to_jsonb(o)->>'pickup_ready_at')::timestamptz,o.fulfilling_at,o.confirmed_at,o.created_at) <= now() - ? * interval '1 second'", this.overdueSeconds);
     }
     if (query.reconciliationPending) predicates.push(`o.status IN ('SHIPPED','DELIVERED','COMPLETED','DELIVERY_FAILED')
       AND EXISTS (SELECT 1 FROM inventory_reservations r WHERE r.order_id=o.id AND r.status='ACTIVE')`);
@@ -142,7 +144,8 @@ export class AdminOrderService {
       const owner = (await client.query<OrderRow>("SELECT * FROM orders WHERE id=$1", [id])).rows[0];
       if (owner?.partner_id_snapshot) await client.query("SELECT id FROM partners WHERE id=$1 FOR UPDATE", [owner.partner_id_snapshot]);
       const inventory = new NativeInventoryService(this.pool);
-      const nativeStockChange = !!owner && usesNativeInventory(owner) && ["SHIPPED", "CANCELLED"].includes(target);
+      const consume = target === "SHIPPED" || (target === "DELIVERED" && !!owner?.pickup_point);
+      const nativeStockChange = !!owner && usesNativeInventory(owner) && (consume || target === "CANCELLED");
       if (nativeStockChange) {
         const ids = (await client.query<{ variant_id: string }>("SELECT variant_id FROM order_items WHERE order_id=$1", [id])).rows;
         await inventory.lockCatalog(client, ids.map(item => item.variant_id));
@@ -153,11 +156,12 @@ export class AdminOrderService {
         await client.query("COMMIT");
         return this.project(row);
       }
-      if (!allowedAdminOrderTransitions[row.status].some((allowed) => allowed === target)) throw new OrderTransitionError("INVALID_ORDER_TRANSITION");
+      if (!adminOrderTransitions(row.status, !!row.pickup_point).some((allowed) => allowed === target))
+        throw new OrderTransitionError("INVALID_ORDER_TRANSITION");
       const now = new Date(); // Time is captured after lock acquisition.
       if (["SHIPPED","DELIVERED","CANCELLED"].includes(target))
         await client.query("SELECT id FROM order_items WHERE order_id=$1 ORDER BY id FOR UPDATE", [id]);
-      if (target === "CANCELLED" || target === "SHIPPED") {
+      if (target === "CANCELLED" || consume) {
         const reservations = (await client.query<NativeReservation>("SELECT * FROM inventory_reservations WHERE order_id=$1 ORDER BY id FOR UPDATE", [id])).rows;
         const lines = (await client.query<{ variant_id: string; quantity: number }>("SELECT variant_id,quantity FROM order_items WHERE order_id=$1", [id])).rows;
         if (!lines.length || reservations.length !== lines.length || reservations.some(r => r.status !== "ACTIVE"
@@ -168,13 +172,13 @@ export class AdminOrderService {
           const op = { actorUserId, operationKey: `order:${id}:${target.toLowerCase()}`, reason: `Order ${target}`, occurredAt: now };
           for (const reservation of reservations) {
             const stock = stocks.get(reservation.variant_id)!;
-            if (target === "SHIPPED") await inventory.ship(client, op, stock, reservation);
+            if (consume) await inventory.ship(client, op, stock, reservation);
             else await inventory.release(client, op, stock, reservation);
           }
         } else {
           await client.query(`UPDATE inventory_reservations SET status=$2,
-            ${target === "SHIPPED" ? "consumed_at" : "released_at"}=$3 WHERE order_id=$1 AND status='ACTIVE'`,
-          [id, target === "SHIPPED" ? "CONSUMED" : "RELEASED", now]);
+            ${consume ? "consumed_at" : "released_at"}=$3 WHERE order_id=$1 AND status='ACTIVE'`,
+          [id, consume ? "CONSUMED" : "RELEASED", now]);
         }
       }
       const column = timestampColumns[target as keyof typeof timestampColumns];
@@ -187,7 +191,8 @@ export class AdminOrderService {
       if (target === "CANCELLED")
         await reverseOrderCommissions(client,id,`order:${id}:${target.toLowerCase()}`,now);
       await this.event(client, id, "ORDER_STATUS_CHANGED", `order:${id}:status:${target}`,
-        { v: 1, orderId: id, publicNumber: row.public_number, fromStatus: row.status, toStatus: target }, now);
+        { v: 1, orderId: id, publicNumber: row.public_number, fromStatus: row.status, toStatus: target,
+          ...(row.pickup_point ? { pickupPoint: row.pickup_point } : {}) }, now);
       if (target === "CANCELLED") await this.event(client, id,
         "ORDER_CANCELLED", `order:${id}:cancelled`,
         { v: 1, orderId: id, publicNumber: row.public_number, ...(row.partner_id_snapshot ? { partnerIdSnapshot: row.partner_id_snapshot } : {}) }, now);

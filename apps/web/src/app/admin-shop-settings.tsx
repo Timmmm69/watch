@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { rublesToMinor, shopSettingsInputSchema, type ShopSettings, type ShopSettingsInput } from "@watch/contracts";
+import { rublesToMinor, shopSettingsInputSchema, type ShopPickupPoint, type ShopSettings, type ShopSettingsInput } from "@watch/contracts";
 import { buttonClass, Field, inputClass } from "./admin-catalog-common";
 
 type Preview = {
@@ -50,7 +50,12 @@ export function AdminShopSettings({ csrfToken }: { csrfToken: string }) {
     if (!settings) throw new Error("Откройте настройки магазина.");
     const { effectiveAt, ...input } = settings;
     const parsed = shopSettingsInputSchema.safeParse(input);
-    if (!parsed.success) throw new Error("Проверьте название, ассортимент, валюту и часовой пояс.");
+    if (!parsed.success) {
+      if (parsed.error.issues.some((issue) => issue.path[0] === "pickupPoints")) {
+        throw new Error("Для каждой точки укажите название, адрес и часы выдачи.");
+      }
+      throw new Error("Проверьте название, ассортимент, валюту и часовой пояс.");
+    }
     return parsed.data;
   }
 
@@ -104,6 +109,11 @@ export function AdminShopSettings({ csrfToken }: { csrfToken: string }) {
     void send(false);
   }
 
+  const pickupPoints = settings?.pickupPoints ?? [];
+  const editPoint = (id: string, changes: Partial<ShopPickupPoint>) => {
+    edit({ pickupPoints: pickupPoints.map((point) => point.id === id ? { ...point, ...changes } : point) });
+  };
+
   return <main className="app-shell mx-auto min-h-dvh max-w-3xl space-y-4 bg-canvas text-ink">
     <Link href="/admin" className="underline">Управление магазином</Link>
     <h1 className="text-2xl font-bold">Настройки магазина</h1>
@@ -125,6 +135,33 @@ export function AdminShopSettings({ csrfToken }: { csrfToken: string }) {
           <option value="BOTH">Доставка и самовывоз</option>
         </select>
       </Field>
+      {settings.fulfillment !== "DELIVERY" && <fieldset className="space-y-3">
+        <legend className="font-semibold">Точки самовывоза</legend>
+        {!pickupPoints.some((point) => point.enabled) && <p className="text-muted">Для новых заказов самовывоз появится после включения точки.</p>}
+        {pickupPoints.map((point, index) => <fieldset key={point.id} className="app-panel space-y-3">
+          <legend>Точка {index + 1}</legend>
+          <Field label="Название точки">
+            <input className={inputClass} required maxLength={120} value={point.name}
+              onChange={(event) => editPoint(point.id, { name: event.target.value })} />
+          </Field>
+          <Field label="Адрес точки">
+            <input className={inputClass} required minLength={5} maxLength={500} value={point.address}
+              onChange={(event) => editPoint(point.id, { address: event.target.value })} />
+          </Field>
+          <Field label={`Часы выдачи · ${settings.timezone}`}>
+            <input className={inputClass} required maxLength={250} value={point.hours}
+              onChange={(event) => editPoint(point.id, { hours: event.target.value })} />
+          </Field>
+          <label className="flex min-h-11 items-center gap-3">
+            <input type="checkbox" checked={point.enabled}
+              onChange={(event) => editPoint(point.id, { enabled: event.target.checked })} /> Принимать заказы на эту точку
+          </label>
+          <button type="button" className={buttonClass}
+            onClick={() => edit({ pickupPoints: pickupPoints.filter((entry) => entry.id !== point.id) })}>Убрать точку</button>
+        </fieldset>)}
+        {pickupPoints.length < 10 && <button type="button" className={buttonClass}
+          onClick={() => edit({ pickupPoints: [...pickupPoints, { id: crypto.randomUUID(), name: "", address: "", hours: "", enabled: true }] })}>Добавить точку самовывоза</button>}
+      </fieldset>}
       <label className="flex min-h-11 items-center gap-3">
         <input type="checkbox" checked={settings.partnersEnabled} onChange={(event) => edit({ partnersEnabled: event.target.checked })} />
         Работаю с партнёрами

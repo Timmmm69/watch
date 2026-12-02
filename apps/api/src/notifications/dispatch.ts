@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { pickupPointSchema } from "@watch/contracts";
 import type { OutboxEvent } from "./outbox.js";
 
 export class BlockedError extends Error {
@@ -124,13 +125,14 @@ async function sendAll(
   return retryable;
 }
 
-function statusLabel(status: string): string {
+function statusLabel(status: string, pickup = false): string {
   switch (status) {
     case "PLACED": return "создан";
     case "CONFIRMED": return "подтверждён";
     case "FULFILLING": return "собирается";
+    case "READY_FOR_PICKUP": return "готов к выдаче";
     case "SHIPPED": return "отправлен";
-    case "DELIVERED": return "доставлен";
+    case "DELIVERED": return pickup ? "выдан" : "доставлен";
     case "CANCELLED": return "отменён";
     case "DELIVERY_FAILED": return "не доставлен";
     case "COMPLETED": return "завершён";
@@ -199,10 +201,10 @@ async function dispatchOrderCreated(
   return errors;
 }
 
-const BUYER_NOTIFICATION_STATUSES = new Set(["CONFIRMED", "SHIPPED", "DELIVERED", "CANCELLED", "DELIVERY_FAILED"]);
+const BUYER_NOTIFICATION_STATUSES = new Set(["CONFIRMED", "READY_FOR_PICKUP", "SHIPPED", "DELIVERED", "CANCELLED", "DELIVERY_FAILED"]);
 
 async function dispatchOrderStatusChanged(
-  pool: Pool, payload: { orderId?: unknown; toStatus?: unknown; publicNumber?: unknown },
+  pool: Pool, payload: { orderId?: unknown; toStatus?: unknown; publicNumber?: unknown; pickupPoint?: unknown },
   config: DispatchConfig, send: (chatId: string, text: string) => Promise<void>
 ): Promise<Error[]> {
   const orderId = typeof payload.orderId === "string" ? payload.orderId : null;
@@ -212,7 +214,9 @@ async function dispatchOrderStatusChanged(
   if (!recipient) return [];
   const publicNumber = typeof payload.publicNumber === "string" ? payload.publicNumber : (await loadOrderSummary(pool, orderId))?.publicNumber;
   if (!publicNumber) return [];
-  const text = `Заказ ${publicNumber}: ${statusLabel(toStatus)}. Подробнее: ${orderUrl(config.appBaseUrl, publicNumber, recipient.role)}`;
+  const { data: point } = pickupPointSchema.safeParse(payload.pickupPoint);
+  const pickupDetails = point && toStatus === "READY_FOR_PICKUP" ? `\n${point.name}, ${point.address}. Часы выдачи: ${point.hours}.\n` : " ";
+  const text = `Заказ ${publicNumber}: ${statusLabel(toStatus, !!point)}.${pickupDetails}Подробнее: ${orderUrl(config.appBaseUrl, publicNumber, recipient.role)}`;
   return sendAll(pool, [recipient], text, send);
 }
 

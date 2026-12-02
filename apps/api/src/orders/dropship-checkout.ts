@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { lockShopSettings, shopPartnersEnabled } from "../shop/settings.js";
+import { lockShopSettings, shopCheckoutProfile } from "../shop/settings.js";
 import type { LegalDocumentRef, LegalDocumentType } from "@watch/config";
 import { dropshipCheckoutRequestSchema, MAX_ORDER_TOTAL_MINOR, type DropshipCheckoutOrder } from "@watch/contracts";
 import { NativeInventoryError, NativeInventoryService, allocateCost, inventoryTransaction } from "../inventory/native.js";
@@ -66,7 +66,11 @@ export class DropshipCheckoutService {
         if (existing.request_fingerprint !== fingerprint) throw new CheckoutError("IDEMPOTENCY_CONFLICT");
         return { order: await this.project(client, existing), created: false };
       }
-      if (this.configurableShop && !await shopPartnersEnabled(client)) throw new CheckoutError("PARTNER_REQUIRED");
+      if (this.configurableShop) {
+        const profile = await shopCheckoutProfile(client);
+        if (profile?.partners_enabled === false) throw new CheckoutError("PARTNER_REQUIRED");
+        if (profile?.fulfillment === "PICKUP") throw new CheckoutError("DELIVERY_UNAVAILABLE");
+      }
       if (!(await client.query("SELECT 1 FROM inventory_authority WHERE mode='native'")).rowCount) throw new CheckoutError("INVENTORY_UNKNOWN");
       const now = (await client.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now;
       const terms = await this.document(client, "PARTNER_TERMS", request.partnerTermsDocumentId, now);

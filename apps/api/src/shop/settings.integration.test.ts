@@ -10,6 +10,8 @@ import { OwnerCatalogService } from "../catalog/owner.js";
 import { OrderMoneyService } from "../finance/money.js";
 import { InitialInventoryImport, INVENTORY_HEADERS } from "../inventory/initial-import.js";
 import { AdminOrderService } from "../orders/admin.js";
+import { OrderViewService } from "../orders/views.js";
+import { dispatchEvent } from "../notifications/dispatch.js";
 import { CheckoutService } from "../orders/checkout.js";
 import { OrderCompletionWorker } from "../orders/completion.js";
 import { AdminReturnService } from "../returns/returns.js";
@@ -40,6 +42,10 @@ async function setup(quantity = 2, cost = "") {
       appBaseUrl, adminIds: () => ids, ownerTelegramId: "3" },
     cart: new CartService(pool, "BYN", undefined, true),
     buyerCheckout: new CheckoutService(pool, "BYN", docs, undefined, true),
+    orders: new AdminOrderService(pool),
+    orderViews: new OrderViewService(pool, "@test_support"),
+    returns: new AdminReturnService(pool, true),
+    money: new OrderMoneyService(pool),
   });
   app = local;
   const owner = f.owners[2]!;
@@ -144,5 +150,115 @@ describe.skipIf(!disposableUrl())("versioned retail profile against disposable P
     expect(await analytics.report({ ...time, currency: "BYN" })).toMatchObject({ currency: "BYN", cash: { receiptsMinor: 10000, refundsMinor: 10000 } });
     expect(await analytics.report(time)).toMatchObject({ currency: "RUB", currencies: ["BYN", "RUB"],
       timezone: "Europe/Kaliningrad", cash: { receiptsMinor: 25000, refundsMinor: 0 } });
+  });
+
+  it("reserves the last unit once, prepares and hands it over, then accepts a return", async () => {
+    const { local, input, owner, buyer, owners, pool, docs, variant } = await setup(1, "40.00");
+    const competitor = owners[0]!;
+    const point = { id: randomUUID(), name: "Центр", address: "Минск, улица Тестовая, 10", hours: "Пн–Сб 10:00–20:00" };
+    const save = (version: number, enabled: boolean, address = point.address) => local.inject({
+      method: "PUT", url: endpoint, headers: owner.headers,
+      payload: { ...input, version, fulfillment: "PICKUP", pickupPoints: [{ ...point, address, enabled }] }
+    });
+    const cart = (customer = buyer) => local.inject({
+      method: "PUT", url: "/api/v1/cart/items/" + variant, headers: customer.headers, payload: { quantity: 1 }
+    });
+    const details = { items: [{ variantId: variant, quantity: 1, expectedUnitPriceMinor: 10000 }],
+      recipientName: "Покупатель", phone: "+375291234567", salesTermsDocumentId: docs.SALES_TERMS.id,
+      privacyDocumentId: docs.PRIVACY.id, salesTermsAccepted: true, privacyAcknowledged: true };
+    const checkout = (customer = buyer, fulfillment = { pickupPointId: point.id } as object, key = randomUUID()) =>
+      local.inject({ method: "POST", url: "/api/v1/checkout", headers: { ...customer.headers, "idempotency-key": key },
+        payload: { ...details, ...fulfillment } });
+    const transition = (id: string, toStatus: string) => local.inject({
+      method: "POST", url: `/api/v1/admin/orders/${id}/transition`, headers: owner.headers, payload: { toStatus }
+    });
+    const stock = async () => (await pool.query("SELECT native_on_hand, native_reserved_quantity FROM inventory_items WHERE variant_id=$1", [variant])).rows[0];
+    const send = async (url: string, payload: object) => {
+      const response = await local.inject({ method: "POST", url, headers: { ...owner.headers, "idempotency-key": randomUUID() }, payload });
+      expect(response.statusCode, response.body).toBeLessThan(300);
+      return response.json();
+    };
+
+    expect((await cart()).statusCode).toBe(200);
+    const old = await checkout(buyer, { address: "Минск, адрес доставки" });
+    expect(old.statusCode, old.body).toBe(201);
+    expect((await save(0, true)).statusCode).toBe(200);
+    for (const target of ["CONFIRMED", "FULFILLING", "SHIPPED", "DELIVERED"]) {
+      const result = await transition(old.json().id, target);
+      expect(result.statusCode, result.body).toBe(200);
+    }
+    await send("/api/v1/admin/shop/variants/" + variant + "/stock", {
+      kind: "RECEIPT", expectedOnHand: 0, quantity: 1, reason: "Пополнение для самовывоза",
+      operationKey: randomUUID(), occurredAt: new Date(Date.now() - 1000).toISOString()
+    });
+    for (const customer of [buyer, competitor]) expect((await cart(customer)).statusCode).toBe(200);
+    expect((await checkout(buyer, { address: "Минск, домашний адрес" })).json().error.code).toBe("DELIVERY_UNAVAILABLE");
+    expect((await checkout(buyer, { address: "Минск, домашний адрес", pickupPointId: point.id })).statusCode).toBe(400);
+    expect((await save(1, false)).statusCode).toBe(200);
+    const unavailable = await checkout();
+    expect(unavailable.statusCode).toBe(409);
+    expect(unavailable.json().error.code).toBe("PICKUP_POINT_UNAVAILABLE");
+    expect(await stock()).toEqual({ native_on_hand: 1, native_reserved_quantity: 0 });
+    expect((await save(2, true)).statusCode).toBe(200);
+    const keys = [randomUUID(), randomUUID()];
+    const results = await Promise.all([checkout(buyer, undefined, keys[0]), checkout(competitor, undefined, keys[1])]);
+    expect(results.map((result) => result.statusCode).sort()).toEqual([201, 409]);
+    expect(results.find((result) => result.statusCode === 409)?.json().error.code).toBe("OUT_OF_STOCK");
+    const winner = results[0]!.statusCode === 201 ? 0 : 1;
+    const customer = winner === 0 ? buyer : competitor;
+    const order = results[winner]!.json();
+    expect(order).toMatchObject({ pickupPoint: point, currency: "BYN" });
+    expect((await save(3, false, "Минск, новый адрес точки")).statusCode).toBe(200);
+    const retry = await checkout(customer, undefined, keys[winner]);
+    expect(retry.statusCode).toBe(200);
+    expect(retry.json().pickupPoint).toEqual(point);
+
+    for (const target of ["CONFIRMED", "FULFILLING", "READY_FOR_PICKUP"]) {
+      const result = await transition(order.id, target);
+      expect(result.statusCode, result.body).toBe(200);
+    }
+    expect((await transition(order.id, "SHIPPED")).statusCode).toBe(409);
+    expect(await stock()).toEqual({ native_on_hand: 1, native_reserved_quantity: 1 });
+    const detail = await local.inject({ url: `/api/v1/orders/${order.publicNumber}`, headers: customer.headers });
+    expect(detail.json()).toMatchObject({ status: "READY_FOR_PICKUP", pickupPoint: point, fulfillment: { address: null } });
+    const event = (await pool.query(`SELECT id,type,aggregate_type AS "aggregateType",aggregate_id AS "aggregateId",
+      dedupe_key AS "dedupeKey",payload,0 AS attempts,now() AS "leaseExpiresAt"
+      FROM events WHERE dedupe_key=$1`, [`order:${order.id}:status:READY_FOR_PICKUP`])).rows[0];
+    await pool.query("UPDATE users SET bot_can_message=true WHERE id=$1", [customer.user]);
+    const notices: { id: string; message: string }[] = [];
+    await dispatchEvent(pool, event, { appBaseUrl, supportContact: "", botUsername: "test", adminTelegramIds: new Set() },
+      async (id, message) => { notices.push({ id, message }); });
+    expect(notices).toEqual([{ id: winner === 0 ? "2" : "1", message: expect.stringContaining(point.address) }]);
+    expect(notices[0]!.message).toContain(point.hours);
+    const handovers = await Promise.all([transition(order.id, "DELIVERED"), transition(order.id, "DELIVERED")]);
+    expect(handovers.map((result) => result.statusCode)).toEqual([200, 200]);
+    expect(await stock()).toEqual({ native_on_hand: 0, native_reserved_quantity: 0 });
+    expect((await pool.query("SELECT count(*)::int AS count FROM inventory_movements WHERE operation_key=$1",
+      [`order:${order.id}:delivered`])).rows[0]!.count).toBe(1);
+    const finance = `/api/v1/admin/orders/${order.id}/finance/money`;
+    const payment = (kind: string, amountMinor: number) => ({ kind, amountMinor, confirmed: true,
+      operationKey: randomUUID(), reference: "TEST:" + randomUUID().slice(0, 18), reason: "Проверка расчётов",
+      occurredAt: new Date(Date.now() - 1000).toISOString() });
+    await send(finance, payment("RECEIPT", 10000));
+    const orderItem = (await pool.query("SELECT id FROM order_items WHERE order_id=$1", [order.id])).rows[0]!;
+    const returned = await send("/api/v1/admin/returns", {
+      orderId: order.id, reason: "Возврат самовывоза", items: [{ orderItemId: orderItem.id, quantity: 1 }]
+    });
+    await send(`/api/v1/admin/returns/${returned.id}/complete`, {});
+    await send(`/api/v1/admin/returns/${returned.id}/inspect`, { operationKey: randomUUID(), reason: "Годен к продаже",
+      items: [{ returnItemId: returned.items[0].id, quantity: 1, saleableQuantity: 1 }] });
+    expect(await stock()).toEqual({ native_on_hand: 1, native_reserved_quantity: 0 });
+    const liability = (await local.inject({ url: finance.replace(/\/money$/, ""), headers: owner.headers })).json().obligations[0];
+    expect(await send(finance, { ...payment("REFUND", -10000), obligationId: liability.id })).toMatchObject({ currency: "BYN", outstandingMinor: 0 });
+
+    expect((await save(4, true)).statusCode).toBe(200);
+    expect((await cart()).statusCode).toBe(200);
+    const cancelled = await checkout();
+    expect(cancelled.statusCode, cancelled.body).toBe(201);
+    for (const target of ["CONFIRMED", "FULFILLING", "READY_FOR_PICKUP", "CANCELLED"]) {
+      const result = await transition(cancelled.json().id, target);
+      expect(result.statusCode, result.body).toBe(200);
+    }
+    expect(await stock()).toEqual({ native_on_hand: 1, native_reserved_quantity: 0 });
   });
 });

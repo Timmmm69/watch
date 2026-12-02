@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { lockShopSettings, shopCurrency, shopPartnersEnabled } from "../shop/settings.js";
+import { lockShopSettings, shopCheckoutProfile } from "../shop/settings.js";
 import type { LegalDocumentRef, LegalDocumentType } from "@watch/config";
-import { checkoutRequestSchema, MAX_CART_LINES, MAX_ORDER_TOTAL_MINOR, type CheckoutRequest, type CheckoutOrder } from "@watch/contracts";
+import { checkoutRequestSchema, MAX_CART_LINES, MAX_ORDER_TOTAL_MINOR, type CheckoutRequest, type CheckoutOrder, type PickupPoint } from "@watch/contracts";
 import { computeInventoryAvailability, DEFAULT_INVENTORY_MAX_AGE_SECONDS, type InventorySourceStatus } from "../inventory/availability.js";
 import { partnerProgramMutationAllowed, partnerTermsCurrent, type PartnerStatus } from "../partner/partner.js";
 import { insertWithPublicNumberRetry } from "./order-number.js";
@@ -13,7 +13,7 @@ export class CheckoutError extends Error {
   constructor(public readonly code: "VALIDATION_ERROR" | "USER_BLOCKED" | "AUTH_REQUIRED" | "CART_EMPTY" | "CART_CHANGED"
     | "CART_LINE_LIMIT_EXCEEDED" | "ORDER_TOTAL_LIMIT_EXCEEDED" | "PRICE_CHANGED" | "OUT_OF_STOCK"
     | "INVENTORY_STALE" | "INVENTORY_UNKNOWN" | "TERMS_VERSION_CHANGED" | "IDEMPOTENCY_CONFLICT"
-    | "PARTNER_REQUIRED" | "PARTNER_BLOCKED" | "TERMS_REACCEPT_REQUIRED" | "PRICE_BELOW_D"
+    | "PARTNER_REQUIRED" | "PARTNER_BLOCKED" | "TERMS_REACCEPT_REQUIRED" | "PRICE_BELOW_D" | "DELIVERY_UNAVAILABLE" | "PICKUP_POINT_UNAVAILABLE"
     | "INTERNAL_INVARIANT_VIOLATION", public readonly details: Record<string, unknown> = {}) { super(code); }
 }
 
@@ -32,12 +32,14 @@ interface StoredOrder {
   id: string; public_number: string; status: string; currency: string; subtotal_minor: number; total_minor: number;
   sales_terms_document_id: string; privacy_document_id: string; sales_terms_accepted_at: Date;
   privacy_acknowledged_at: Date; created_at: Date; request_fingerprint: string;
+  pickup_point?: PickupPoint | null;
 }
 function project(row: StoredOrder): CheckoutOrder {
   return { id: row.id, publicNumber: row.public_number, status: row.status, currency: row.currency,
     subtotalMinor: row.subtotal_minor, totalMinor: row.total_minor, salesTermsDocumentId: row.sales_terms_document_id,
     privacyDocumentId: row.privacy_document_id, salesTermsAcceptedAt: row.sales_terms_accepted_at.toISOString(),
-    privacyAcknowledgedAt: row.privacy_acknowledged_at.toISOString(), createdAt: row.created_at.toISOString() };
+    privacyAcknowledgedAt: row.privacy_acknowledged_at.toISOString(), createdAt: row.created_at.toISOString(),
+    ...(row.pickup_point ? { pickupPoint: row.pickup_point } : {}) };
 }
 interface Line { variant_id: string; quantity: number }
 interface CommercialRow {
@@ -92,6 +94,17 @@ export class CheckoutService {
         return { order: project(existing), created: false };
       }
       const native = (await client.query("SELECT 1 FROM inventory_authority")).rowCount !== 0;
+      const profile = this.configurableShop ? await shopCheckoutProfile(client) : undefined;
+      let pickupPoint: PickupPoint | undefined;
+      if ("pickupPointId" in request) {
+        const point = profile?.pickup_points.find(point => point.id === request.pickupPointId && point.enabled);
+        if (!native || !profile || profile.fulfillment === "DELIVERY" || !point)
+          throw new CheckoutError("PICKUP_POINT_UNAVAILABLE");
+        const { enabled, ...snapshot } = point;
+        pickupPoint = snapshot;
+      } else if (profile?.fulfillment === "PICKUP") {
+        throw new CheckoutError("DELIVERY_UNAVAILABLE");
+      }
       const contextAwareNative = native && (await client.query<{ exists: boolean }>("SELECT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='carts'::regclass AND attname='purchase_channel' AND NOT attisdropped) AS exists")).rows[0]!.exists;
       const inventoryService = new NativeInventoryService(this.pool);
       // Use the serialization time after waiting for Buyer, rather than a stale BEGIN timestamp.
@@ -100,8 +113,8 @@ export class CheckoutService {
         ? (await client.query<{ id: string; purchase_channel: "DIRECT" | "REFERRAL"; attribution_touch_id: string | null; attribution_expires_at: Date | null }>("SELECT id,purchase_channel,attribution_touch_id,attribution_expires_at FROM carts WHERE buyer_user_id = $1 FOR UPDATE", [buyerId])).rows[0]
         : (await client.query<{ id: string; purchase_channel?: "DIRECT" | "REFERRAL"; attribution_touch_id?: string | null; attribution_expires_at?: Date | null }>("SELECT id FROM carts WHERE buyer_user_id = $1 FOR UPDATE", [buyerId])).rows[0];
       if (!cart) throw new CheckoutError("CART_EMPTY");
-      const currency = this.configurableShop ? await shopCurrency(client, this.currency) : this.currency;
-      if (cart.purchase_channel === "REFERRAL" && this.configurableShop && !await shopPartnersEnabled(client)) {
+      const currency = profile?.currency ?? this.currency;
+      if (cart.purchase_channel === "REFERRAL" && profile?.partners_enabled === false) {
         throw new CheckoutError("CART_CHANGED", { reason: "REFERRAL_UNAVAILABLE" });
       }
       const touch = contextAwareNative && cart.purchase_channel === "REFERRAL" && cart.attribution_touch_id && cart.attribution_expires_at && cart.attribution_expires_at > now
@@ -196,16 +209,16 @@ export class CheckoutService {
           const row = (await client.query<StoredOrder>(`INSERT INTO orders
             (id, public_number, buyer_user_id, supplier_id, attribution_touch_id, partner_id_snapshot, commission_eligible_snapshot,
              currency, subtotal_minor, total_minor, sales_terms_document_id, privacy_document_id, sales_terms_accepted_at,
-             privacy_acknowledged_at, idempotency_key, request_fingerprint, created_at, updated_at${native ? ", inventory_mode" : ""})
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11,$12,$12,$13,$14,$12,$12${native ? ", 'native'" : ""}) RETURNING *`,
+             privacy_acknowledged_at, idempotency_key, request_fingerprint, created_at, updated_at${native ? ", inventory_mode" : ""}${pickupPoint ? ", pickup_point" : ""})
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11,$12,$12,$13,$14,$12,$12${native ? ", 'native'" : ""}${pickupPoint ? ", $15" : ""}) RETURNING *`,
           [id, publicNumber, buyerId, commercial[0]!.supplier_id, touch?.id ?? null, touch?.partner_id ?? null, eligible,
-            currency, checkedMoney(total), sales.id, privacy.id, now, key, fingerprint])).rows[0]!;
+            currency, checkedMoney(total), sales.id, privacy.id, now, key, fingerprint, ...(pickupPoint ? [JSON.stringify(pickupPoint)] : [])])).rows[0]!;
           await client.query("RELEASE SAVEPOINT order_number_insert");
           return row;
         } catch (error) { await client.query("ROLLBACK TO SAVEPOINT order_number_insert"); throw error; }
       });
       await client.query(`INSERT INTO order_fulfillment_details (order_id, recipient_name, phone, address, comment, created_at, updated_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$6)`, [id, request.recipientName, request.phone, request.address, request.comment, now]);
+        VALUES ($1,$2,$3,$4,$5,$6,$6)`, [id, request.recipientName, request.phone, "address" in request ? request.address : null, request.comment, now]);
       for (const [index, row] of commercial.entries()) {
         await client.query(`INSERT INTO order_items (id, order_id, variant_id, sku_snapshot, title_snapshot, attributes_snapshot,
           quantity, unit_price_minor, partner_commission_unit_snapshot_minor, supplier_settlement_unit_snapshot_minor, line_total_minor${native ? ", allocated_procurement_cost_minor" : ""})
