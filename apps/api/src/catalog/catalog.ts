@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { lockShopSettings, shopCurrency, shopPartnersEnabled } from "../shop/settings.js";
+import { currentPartnerRules } from "../shop/partner-rules.js";
+import { referralRewardUnit } from "@watch/contracts";
 import {
   assertActiveProductInvariant,
   type CategoryStatus,
@@ -1214,16 +1216,19 @@ export class CatalogService {
       [items.rows.map((row) => row.id)]
     );
     const commissionRows = partnerCtx?.partner
-      ? await this.pool.query<{ product_id: string; partner_commission_unit_minor: number }>(
-          `SELECT product_id, partner_commission_unit_minor FROM product_variants
+      ? await this.pool.query<{ product_id: string; price_minor: number; partner_commission_unit_minor: number }>(
+          `SELECT product_id, price_minor, partner_commission_unit_minor FROM product_variants
             WHERE product_id = ANY($1::uuid[]) AND status = 'ACTIVE'`,
           [items.rows.map((row) => row.id)]
         )
       : null;
     const commissionsByProduct = new Map<string, number[]>();
+    const rules = commissionRows?.rows.length && this.configurableShop && this.nativeCommerce
+      ? await currentPartnerRules(this.pool, items.rows.map(row => row.id)) : undefined;
     commissionRows?.rows.forEach((row) => {
       const list = commissionsByProduct.get(row.product_id) ?? [];
-      list.push(row.partner_commission_unit_minor);
+      const rule = rules?.productRule(row.product_id);
+      list.push(rule ? referralRewardUnit(rule, row.price_minor) : row.partner_commission_unit_minor);
       commissionsByProduct.set(row.product_id, list);
     });
     const referralEligible = partnerCtx ? partnerReferralEligible(partnerCtx) : false;
@@ -1317,12 +1322,14 @@ export class CatalogService {
       }))
     };
     if (partnerCtx?.partner) {
+      const rule = this.configurableShop && this.nativeCommerce
+        ? (await currentPartnerRules(this.pool, [product.id])).productRule(product.id) : null;
       result.partnerView = {
         referralEligible,
         readOnlyReason,
         variants: variants.rows.map((row) => ({
           id: row.id,
-          commissionUnitMinor: row.partner_commission_unit_minor,
+          commissionUnitMinor: rule ? referralRewardUnit(rule, row.price_minor) : row.partner_commission_unit_minor,
           referralEligible,
           readOnlyReason
         })),

@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { lockShopSettings, shopCurrency, shopPartnersEnabled } from "../shop/settings.js";
+import { lockShopSettings, shopCheckoutProfile, shopCurrency, shopPartnersEnabled } from "../shop/settings.js";
+import { cartOffer } from "../shop/partner-rules.js";
 import { MAX_CART_LINES, cartItemRequestSchema, type CartView } from "@watch/contracts";
 import { computeInventoryAvailability, DEFAULT_INVENTORY_MAX_AGE_SECONDS, type InventorySourceStatus } from "../inventory/availability.js";
 
 export class CartError extends Error {
   constructor(public readonly code: "NOT_FOUND" | "VALIDATION_ERROR" | "PRODUCT_NOT_ACTIVE" | "VARIANT_NOT_ACTIVE"
     | "CART_LINE_LIMIT_EXCEEDED" | "OUT_OF_STOCK" | "INVENTORY_STALE" | "INVENTORY_UNKNOWN"
-    | "INTERNAL_INVARIANT_VIOLATION" | "CONTEXT_CONFIRMATION_REQUIRED" | "REFERRAL_UNAVAILABLE") { super(code); }
+    | "INTERNAL_INVARIANT_VIOLATION" | "CONTEXT_CONFIRMATION_REQUIRED" | "REFERRAL_UNAVAILABLE" | "OFFER_CHANGED") { super(code); }
 }
 
 export type CartPurchaseContext = { channel: "DIRECT" | "REFERRAL"; expiresAt: string | null; referralProductId: string | null };
@@ -19,6 +20,7 @@ interface LineRow {
   source_status: InventorySourceStatus | null; source_quantity: number | null;
   last_successful_sync_at: Date | null; safety_buffer: number | null;
   active_reservations: string;
+  partner_commission_unit_minor: number; accepted_offer?: string | null;
 }
 
 export class CartService {
@@ -26,18 +28,17 @@ export class CartService {
     private readonly maxAgeSeconds = DEFAULT_INVENTORY_MAX_AGE_SECONDS, private readonly configurableShop = false) {}
 
   // All reads/mutations serialize on the persistent Cart, including concurrent lazy creation.
-  private async withCart(userId: string, change?: (client: PoolClient, cartId: string) => Promise<void>): Promise<CartView> {
+  private async withCart(userId: string,
+    change?: (client: PoolClient, cartId: string) => Promise<string | void>, confirmOffer?: string): Promise<CartView> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
       if (this.configurableShop) await lockShopSettings(client);
       await client.query("INSERT INTO carts (id, buyer_user_id) VALUES ($1, $2) ON CONFLICT (buyer_user_id) DO NOTHING", [randomUUID(), userId]);
       const cart = (await client.query<{ id: string }>("SELECT id FROM carts WHERE buyer_user_id = $1 FOR UPDATE", [userId])).rows[0]!;
-      if (change) {
-        await change(client, cart.id);
-        await client.query("UPDATE carts SET updated_at = now() WHERE id = $1", [cart.id]);
-      }
-      const view = await this.project(client, cart.id);
+      const addedVariantId = await change?.(client, cart.id);
+      if (change || confirmOffer) await client.query("UPDATE carts SET updated_at = now() WHERE id = $1", [cart.id]);
+      const view = await this.project(client, cart.id, addedVariantId || undefined, confirmOffer);
       await client.query("COMMIT");
       return view;
     } catch (error) {
@@ -53,8 +54,9 @@ export class CartService {
       activeReservations: Number(row.active_reservations), maxAgeSeconds: this.maxAgeSeconds });
   }
 
-  private async project(client: PoolClient, id: string): Promise<CartView> {
-    const currency = this.configurableShop ? await shopCurrency(client, this.currency) : this.currency;
+  private async project(client: PoolClient, id: string, addedVariantId?: string, confirmOffer?: string): Promise<CartView> {
+    const profile = this.configurableShop ? await shopCheckoutProfile(client) : undefined;
+    const currency = profile?.currency ?? this.currency;
     const supportsContext = (await client.query<{ exists: boolean }>("SELECT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='carts'::regclass AND attname='purchase_channel' AND NOT attisdropped) AS exists")).rows[0]!.exists;
     let context: { purchase_channel: "DIRECT" | "REFERRAL"; attribution_touch_id: string | null; attribution_expires_at: Date | null; product_id: string | null; partner_name: string | null; source_active: boolean; pending_id: string | null; pending_expires_at: Date | null; pending_product_id: string | null; pending_partner_name: string | null; pending_source_active: boolean } | undefined;
     if (supportsContext) context = (await client.query<{ purchase_channel: "DIRECT" | "REFERRAL"; attribution_touch_id: string | null; attribution_expires_at: Date | null; product_id: string | null; partner_name: string | null; source_active: boolean; pending_id: string | null; pending_expires_at: Date | null; pending_product_id: string | null; pending_partner_name: string | null; pending_source_active: boolean }>(`
@@ -63,7 +65,8 @@ export class CartService {
       LEFT JOIN attribution_touches pt ON pt.id=c.pending_attribution_touch_id LEFT JOIN referral_links pl ON pl.id=pt.referral_link_id LEFT JOIN partners pp ON pp.id=pt.partner_id LEFT JOIN users ppu ON ppu.id=pp.user_id
       WHERE c.id=$1`, [id])).rows[0];
     const rows = (await client.query<LineRow>(`
-      SELECT ci.variant_id, ci.quantity, v.product_id, v.sku, v.price_minor, v.currency,
+      SELECT ci.variant_id, ci.quantity, v.product_id, v.sku, v.price_minor, v.currency, v.partner_commission_unit_minor,
+        ${this.configurableShop ? "ci.accepted_offer," : ""}
         p.slug, p.title, p.status AS product_status, v.status AS variant_status,
         i.source_status, i.source_quantity, i.safety_buffer, i.last_successful_sync_at,
         EXISTS(SELECT 1 FROM inventory_authority) AS native_authority,i.native_on_hand,i.native_reserved_quantity,
@@ -88,15 +91,35 @@ export class CartService {
         availability: inventory.availability, issues };
     });
     if (total > BigInt(Number.MAX_SAFE_INTEGER)) throw new CartError("INTERNAL_INVARIANT_VIOLATION");
-    const activeReferral = context?.purchase_channel === "REFERRAL" && context.attribution_expires_at && context.attribution_expires_at > new Date() && context.source_active;
+    const activeReferral = profile?.partners_enabled !== false && context?.purchase_channel === "REFERRAL"
+      && context.attribution_expires_at && context.attribution_expires_at > new Date() && context.source_active;
     const active = activeReferral ? context! : undefined;
+    const offer = this.configurableShop && rows.length && (context?.purchase_channel !== "REFERRAL" || active)
+      ? await cartOffer(client, currency, active?.attribution_touch_id ?? null, rows.map(row => ({
+        variantId: row.variant_id, productId: row.product_id, priceMinor: row.price_minor, quantity: row.quantity,
+        legacyCommissionMinor: row.partner_commission_unit_minor, acceptedOffer: row.accepted_offer ?? null,
+      }))) : undefined;
+    if (confirmOffer && offer?.token !== confirmOffer) throw new CartError("OFFER_CHANGED");
+    if (offer && (confirmOffer || addedVariantId)) {
+      const accepted = offer.lines.filter(line => confirmOffer || line.variantId === addedVariantId);
+      for (const line of accepted) {
+        await client.query("UPDATE cart_items SET accepted_offer=$3 WHERE cart_id=$1 AND variant_id=$2",
+          [id, line.variantId, line.token]);
+        line.changed = false;
+      }
+    }
     return { id, currency, items, totalMinor: Number(total), canCheckout: items.length > 0 && items.every((item) => item.issues.length === 0),
+      ...(offer ? { offer: { token: offer.token, confirmationRequired: offer.lines.some(line => line.changed) } } : {}),
       purchaseContext: { channel: context?.purchase_channel === "REFERRAL" ? "REFERRAL" : "DIRECT", available: context?.purchase_channel !== "REFERRAL" || !!active, touchId: context?.attribution_touch_id ?? null, expiresAt: context?.attribution_expires_at?.toISOString() ?? null,
         referralProductId: context?.product_id ?? null, partnerDisplayName: context?.partner_name ?? null },
-      pendingReferral: context?.pending_id && context.pending_expires_at && context.pending_expires_at > new Date() && context.pending_source_active ? { touchId: context.pending_id, expiresAt: context.pending_expires_at.toISOString(), referralProductId: context.pending_product_id, partnerDisplayName: context.pending_partner_name ?? "Партнёр" } : null };
+      pendingReferral: profile?.partners_enabled !== false && context?.pending_id && context.pending_expires_at && context.pending_expires_at > new Date() && context.pending_source_active ? { touchId: context.pending_id, expiresAt: context.pending_expires_at.toISOString(), referralProductId: context.pending_product_id, partnerDisplayName: context.pending_partner_name ?? "Партнёр" } : null };
   }
 
   read(userId: string): Promise<CartView> { return this.withCart(userId); }
+
+  confirmOffer(userId: string, token: string): Promise<CartView> {
+    return this.withCart(userId, undefined, token);
+  }
 
   async chooseContext(userId: string, context: { channel: "DIRECT" } | { channel: "REFERRAL"; touchId: string }, confirmReplace: boolean): Promise<CartView> {
     return this.withCart(userId, async (client, cartId) => {
@@ -143,6 +166,7 @@ export class CartService {
       if (inventory.sellable < quantity) throw new CartError("OUT_OF_STOCK");
       await client.query(`INSERT INTO cart_items (cart_id, variant_id, quantity) VALUES ($1, $2, $3)
         ON CONFLICT (cart_id, variant_id) DO UPDATE SET quantity = EXCLUDED.quantity, updated_at = now()`, [cartId, variantId, quantity]);
+      if (!lines.some(line => line.variant_id === variantId)) return variantId;
     });
   }
 

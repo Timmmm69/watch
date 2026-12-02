@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { pickupPointSchema } from "./shop-settings.js";
+import { partnerRuleSnapshotSchema } from "./partner-rules.js";
 
 export * from "./shop-settings.js";
+export * from "./partner-rules.js";
 export * from "./admin-partners.js";
 export * from "./owner-analytics.js";
 
@@ -120,8 +122,9 @@ export const cartResponseSchema = z.object({
     issues: z.array(cartLineIssueSchema)
   })).max(MAX_CART_LINES),
   totalMinor: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
-  canCheckout: z.boolean()
-  ,purchaseContext: z.object({
+  canCheckout: z.boolean(),
+  offer: z.object({ token: z.string().regex(/^[0-9a-f]{64}$/), confirmationRequired: z.boolean() }).optional(),
+  purchaseContext: z.object({
     channel: z.enum(["DIRECT", "REFERRAL"]),
     available: z.boolean(),
     touchId: z.string().uuid().nullable(),
@@ -151,7 +154,8 @@ const deliveryCheckoutRequestSchema = z.object({
   salesTermsDocumentId: checkoutUuid,
   privacyDocumentId: checkoutUuid,
   salesTermsAccepted: z.literal(true),
-  privacyAcknowledged: z.literal(true)
+  privacyAcknowledged: z.literal(true),
+  offerToken: z.string().regex(/^[0-9a-f]{64}$/).optional()
 }).strict();
 const pickupCheckoutRequestSchema = deliveryCheckoutRequestSchema.omit({ address: true })
   .extend({ pickupPointId: checkoutUuid }).strict();
@@ -314,6 +318,7 @@ export const buyerOrderItemSchema = z.object({
 
 export const partnerOrderItemSchema = buyerOrderItemSchema.extend({
   partnerCommissionUnitSnapshotMinor: moneyMinor,
+  partnerRuleSnapshot: partnerRuleSnapshotSchema.optional(),
   dropshipUnitPriceMinor: moneyMinor.nullable().optional(),
   remunerationTotalMinor: moneyMinor.nullable().optional()
 });

@@ -1,4 +1,6 @@
 "use client";
+
+import { AdminPartnerRules } from "./admin-partner-rules";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { rublesToMinor, minorToRubles, type ShopPresentation } from "@watch/contracts";
 import {
@@ -53,10 +55,12 @@ export function AdminProductScreen({
   csrfToken,
   productId,
   shop,
+  canConfigurePartnerRules,
 }: {
   csrfToken: string;
   productId: string;
   shop?: ShopPresentation | undefined;
+  canConfigurePartnerRules?: boolean | undefined;
 }) {
   const api = useAdminCatalogApi(csrfToken),
     [product, setProduct] = useState<Product>(),
@@ -652,6 +656,8 @@ export function AdminProductScreen({
                 ))}
             </fieldset>
           </details>
+          {canConfigurePartnerRules && shop?.partnersEnabled !== false && (shop?.currency ?? "BYN") === "BYN" &&
+            <AdminPartnerRules csrfToken={csrfToken} timezone={shop?.timezone ?? "Europe/Minsk"} productId={productId} />}
           {preview && (
             <dialog
               ref={previewDialog}

@@ -27,6 +27,7 @@ import { verifyS12FinancialData } from "./finance/gate.js";
 import { createConfiguredInventoryOrchestrator } from "./inventory/runtime.js";
 import { verifyInstalledRelease } from "./operations/readiness.js";
 import { ShopSettingsService } from "./shop/settings.js";
+import { PartnerRulesService } from "./shop/partner-rules.js";
 
 config({ path: fileURLToPath(new URL("../../../.env", import.meta.url)), quiet: true });
 
@@ -55,6 +56,7 @@ const checkReadiness = async () => {
 };
 const app = createApp({
   shopSettings: new ShopSettingsService(pool, runtimeConfig.PLATFORM_CURRENCY, runtimeConfig.BUSINESS_TIMEZONE),
+  partnerRules: new PartnerRulesService(pool, runtimeConfig.PLATFORM_CURRENCY, runtimeConfig.ORDER_HOLD_DAYS, runtimeConfig.MIN_PAYOUT_MINOR),
   ownerCatalog: new OwnerCatalogService(pool, runtimeConfig.PLATFORM_CURRENCY, objectStorage, fileURLToPath(new URL("../fixtures/demo-catalog/", import.meta.url)), true),
   nativeCommerce: true,
   supportContact: runtimeConfig.SUPPORT_CONTACT,
@@ -82,7 +84,7 @@ const app = createApp({
   money: new OrderMoneyService(pool),
   orderViews: new OrderViewService(pool, runtimeConfig.SUPPORT_CONTACT),
   earnings: new PartnerEarningsService(pool),
-  payouts: new PayoutService(pool, runtimeConfig.PLATFORM_CURRENCY, currentLegalDocuments(runtimeConfig).PARTNER_TERMS!, runtimeConfig.MIN_PAYOUT_MINOR),
+  payouts: new PayoutService(pool, runtimeConfig.PLATFORM_CURRENCY, currentLegalDocuments(runtimeConfig).PARTNER_TERMS!, runtimeConfig.MIN_PAYOUT_MINOR, true),
   buyerCheckout: new CheckoutService(pool, runtimeConfig.PLATFORM_CURRENCY, currentLegalDocuments(runtimeConfig), undefined, true),
   partnerCheckout: new DropshipCheckoutService(pool, runtimeConfig.PLATFORM_CURRENCY, currentLegalDocuments(runtimeConfig), true),
   inventory: { service: inventoryService, ...(inventoryOrchestrator ? { orchestrator: inventoryOrchestrator } : {}) },

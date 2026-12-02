@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { lockShopSettings, shopCheckoutProfile } from "../shop/settings.js";
+import { currentPartnerRules } from "../shop/partner-rules.js";
 import type { LegalDocumentRef, LegalDocumentType } from "@watch/config";
 import { dropshipCheckoutRequestSchema, MAX_ORDER_TOTAL_MINOR, type DropshipCheckoutOrder } from "@watch/contracts";
 import { NativeInventoryError, NativeInventoryService, allocateCost, inventoryTransaction } from "../inventory/native.js";
@@ -108,14 +109,17 @@ export class DropshipCheckoutService {
         if (stock.native_on_hand - stock.native_reserved_quantity - stock.safety_buffer < line.quantity) throw new CheckoutError("OUT_OF_STOCK", { affectedVariantIds: [line.variantId] });
       }
       const id = randomUUID();
+      const partnerRules = this.configurableShop ? await currentPartnerRules(client, commercial.map(row => row.product_id)) : undefined;
+      const holdDays = partnerRules?.shop?.hold_days;
       const order = await insertWithPublicNumberRetry(async (publicNumber) => {
         await client.query("SAVEPOINT order_number_insert");
         try {
           const row = (await client.query<OrderRow>(`INSERT INTO orders(id,public_number,supplier_id,origin,economic_regime,
             creator_user_id,partner_id_snapshot,partner_terms_document_id,privacy_document_id,privacy_acknowledged_at,
-            commission_eligible_snapshot,currency,subtotal_minor,total_minor,idempotency_key,request_fingerprint,created_at,updated_at)
-            VALUES($1,$2,$3,'DROPSHIPPER','DROPSHIP_MARKUP',$4,$5,$6,$7,$8,true,$9,$10,$10,$11,$12,$8,$8) RETURNING *`,
-          [id, publicNumber, commercial[0]!.supplier_id, userId, partner.id, terms, privacy, now, this.currency, Number(total), key, fingerprint])).rows[0]!;
+            commission_eligible_snapshot,currency,subtotal_minor,total_minor,idempotency_key,request_fingerprint,created_at,updated_at${holdDays === undefined ? "" : ",partner_hold_days_snapshot"})
+            VALUES($1,$2,$3,'DROPSHIPPER','DROPSHIP_MARKUP',$4,$5,$6,$7,$8,true,$9,$10,$10,$11,$12,$8,$8${holdDays === undefined ? "" : ",$13"}) RETURNING *`,
+          [id, publicNumber, commercial[0]!.supplier_id, userId, partner.id, terms, privacy, now, this.currency, Number(total), key, fingerprint,
+            ...(holdDays === undefined ? [] : [holdDays])])).rows[0]!;
           await client.query("RELEASE SAVEPOINT order_number_insert");
           return row;
         } catch (error) { await client.query("ROLLBACK TO SAVEPOINT order_number_insert"); throw error; }
@@ -126,12 +130,15 @@ export class DropshipCheckoutService {
         const line = request.items[i]!, stock = stocks.get(row.id)!;
         const cost = allocateCost(stock.native_free_value_minor, stock.native_on_hand - stock.native_reserved_quantity, line.quantity);
         const markup = line.customerUnitPriceMinor - row.dropship_price_minor!;
+        const rule = partnerRules?.snapshot(row.product_id, row.dropship_price_minor!);
+        const snapshot = rule?.rule.kind === "PARTNER_PRICE" ? rule : undefined;
         await client.query(`INSERT INTO order_items(id,order_id,variant_id,sku_snapshot,title_snapshot,attributes_snapshot,quantity,
           unit_price_minor,partner_commission_unit_snapshot_minor,line_total_minor,economic_regime,dropship_unit_price_minor,
-          customer_unit_price_minor,allocated_procurement_cost_minor,remuneration_total_minor)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'DROPSHIP_MARKUP',$11,$8,$12,$13)`,
+          customer_unit_price_minor,allocated_procurement_cost_minor,remuneration_total_minor${snapshot ? ",partner_rule_snapshot" : ""})
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'DROPSHIP_MARKUP',$11,$8,$12,$13${snapshot ? ",$14" : ""})`,
         [randomUUID(), id, row.id, row.sku, row.title, JSON.stringify(row.attributes), line.quantity, line.customerUnitPriceMinor,
-          markup, line.customerUnitPriceMinor * line.quantity, row.dropship_price_minor, cost, markup * line.quantity]);
+          markup, line.customerUnitPriceMinor * line.quantity, row.dropship_price_minor, cost, markup * line.quantity,
+          ...(snapshot ? [snapshot] : [])]);
         await this.inventory.reserve(client, { actorUserId: userId, operationKey: `order:${id}:reserve:${row.id}`,
           reason: "Dropshipper checkout", occurredAt: now }, stock, id, line.quantity);
       }

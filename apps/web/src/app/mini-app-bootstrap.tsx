@@ -30,6 +30,7 @@ interface AuthResponse {
   csrfToken: string;
   isAdmin?: boolean;
   isOwner?: boolean;
+  canConfigurePartnerRules?: boolean;
   shop?: ShopPresentation;
   launchTarget?: string;
 }
@@ -109,10 +110,10 @@ export function MiniAppBootstrap({ screen = "shop", orderId, returnId, payoutId,
     ? <AdminInventoryScreen csrfToken={state.auth.csrfToken} />
     : <main className="app-shell min-h-dvh bg-canvas text-ink"><p role="alert">Этот раздел доступен только администратору.</p><a href="/shop">В каталог</a></main>;
   if (state.auth && screen === "adminSettings") return state.auth.isOwner
-    ? <AdminShopSettings csrfToken={state.auth.csrfToken} />
+    ? <AdminShopSettings csrfToken={state.auth.csrfToken} canConfigurePartnerRules={state.auth.canConfigurePartnerRules} />
     : <main className="app-shell min-h-dvh bg-canvas text-ink"><p role="alert">Настройки доступны только владельцу магазина.</p><a href="/shop">В каталог</a></main>;
   if (state.auth && (screen === "adminCatalog" || screen === "adminProduct")) return state.auth.isAdmin
-    ? screen === "adminProduct" && productId ? <AdminProductScreen key={productId} csrfToken={state.auth.csrfToken} productId={productId} shop={state.auth.shop} /> : <AdminCatalogScreen csrfToken={state.auth.csrfToken} shop={state.auth.shop} />
+    ? screen === "adminProduct" && productId ? <AdminProductScreen key={productId} csrfToken={state.auth.csrfToken} productId={productId} shop={state.auth.shop} canConfigurePartnerRules={state.auth.canConfigurePartnerRules} /> : <AdminCatalogScreen csrfToken={state.auth.csrfToken} shop={state.auth.shop} />
     : <main className="app-shell min-h-dvh bg-canvas text-ink"><p role="alert">Этот раздел доступен только администратору.</p><a href="/shop">В каталог</a></main>;
 
   if (state.auth && (screen === "adminDashboard" || screen === "adminAnalytics")) return state.auth.isAdmin
