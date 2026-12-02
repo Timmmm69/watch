@@ -17,7 +17,7 @@ x-app: &app
     NODE_ENV: production
     API_HOST: 0.0.0.0
     API_PORT: "3001"
-    API_TRUSTED_PROXY_IP: 172.30.36.2
+    API_TRUSTED_PROXY_IP: ${WATCH_PROXY_IP:-172.30.36.2}
     WATCH_PRODUCTION_APPROVAL_FILE: /run/production-approval.json
     WATCH_CLOSED_ACCEPTANCE: ${WATCH_CLOSED_ACCEPTANCE:-}
     DATABASE_URL_FILE: /run/secrets/app_database_url
@@ -181,7 +181,7 @@ services:
       - caddy-config:/config
     networks:
       proxy:
-        ipv4_address: 172.30.36.2
+        ipv4_address: ${WATCH_PROXY_IP:-172.30.36.2}
       egress: {}
     depends_on:
       api:
@@ -198,9 +198,9 @@ networks:
     internal: true
     ipam:
       config:
-        - subnet: 172.30.36.0/24
+        - subnet: ${WATCH_PROXY_SUBNET:-172.30.36.0/24}
           # Keep automatic API/web addresses away from the trusted proxy's .2.
-          ip_range: 172.30.36.128/25
+          ip_range: ${WATCH_PROXY_DYNAMIC_RANGE:-172.30.36.128/25}
   # API/worker need outbound Telegram, Google Sheets and object-storage access.
   # No ports on this network are published; Caddy needs ACME outbound access.
   egress: {}
@@ -212,24 +212,24 @@ volumes:
 
 secrets:
   postgres_password:
-    file: ../secrets/postgres_password
+    file: ${WATCH_SECRETS_DIR:-../secrets}/postgres_password
   migrate_password:
-    file: ../secrets/migrate_password
+    file: ${WATCH_SECRETS_DIR:-../secrets}/migrate_password
   app_password:
-    file: ../secrets/app_password
+    file: ${WATCH_SECRETS_DIR:-../secrets}/app_password
   migrate_database_url:
-    file: ../secrets/migrate_database_url
+    file: ${WATCH_SECRETS_DIR:-../secrets}/migrate_database_url
   app_database_url:
-    file: ../secrets/app_database_url
+    file: ${WATCH_SECRETS_DIR:-../secrets}/app_database_url
   telegram_bot_token:
-    file: ../secrets/telegram_bot_token
+    file: ${WATCH_SECRETS_DIR:-../secrets}/telegram_bot_token
   telegram_webhook_secret:
-    file: ../secrets/telegram_webhook_secret
+    file: ${WATCH_SECRETS_DIR:-../secrets}/telegram_webhook_secret
   csrf_secret:
-    file: ../secrets/csrf_secret
+    file: ${WATCH_SECRETS_DIR:-../secrets}/csrf_secret
   google_service_account:
-    file: ../secrets/google_service_account
+    file: ${WATCH_SECRETS_DIR:-../secrets}/google_service_account
   storage_access_key:
-    file: ../secrets/storage_access_key
+    file: ${WATCH_SECRETS_DIR:-../secrets}/storage_access_key
   storage_secret_key:
-    file: ../secrets/storage_secret_key
+    file: ${WATCH_SECRETS_DIR:-../secrets}/storage_secret_key
