@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Подключение магазина · Watch</title>
+  <link rel="stylesheet" href="/setup.css">
+  <script src="/setup.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="brand">Watch</p>
+      <h1>Подключите магазин</h1>
+      <p id="status" role="status">Проверяем приглашение…</p>
+      <noscript>Для сохранения настройки включите JavaScript.</noscript>
+    </header>
+    <form hidden>
+      <fieldset>
+        <legend>Магазин</legend>
+        <label>Название магазина <input name="shopName" maxlength="120" required></label>
+        <label>Telegram для поддержки <input name="support" placeholder="@ваш_контакт" spellcheck="false" maxlength="33" required></label>
+      </fieldset>
+      <fieldset>
+        <legend>Администратор и бот</legend>
+        <label>Имя администратора <input name="adminName" autocomplete="given-name" maxlength="100" required></label>
+        <label>Telegram ID администратора <input name="adminId" inputmode="numeric" pattern="[0-9]{1,19}" required></label>
+        <label>Токен бота из BotFather <input type="password" name="botToken" autocomplete="off" spellcheck="false" maxlength="180" required></label>
+        <p class="hint">Используйте отдельного бота для каждого магазина.</p>
+      </fieldset>
+      <fieldset>
+        <legend>Документы магазина</legend>
+        <p class="hint">Вставьте тексты, согласованные для вашего магазина. Поддерживается Markdown.</p>
+        <label>Условия продажи <textarea name="salesTerms" maxlength="12000" rows="3" required></textarea></label>
+        <label>Политика конфиденциальности <textarea name="privacy" maxlength="12000" rows="3" required></textarea></label>
+        <label>Условия для партнёров <textarea name="partnerTerms" maxlength="12000" rows="3" aria-describedby="partner-note" required></textarea></label>
+        <p class="hint" id="partner-note">Если партнёрских продаж пока нет, укажите это в документе.</p>
+      </fieldset>
+      <p id="error" role="alert" hidden></p>
+      <button type="submit">Подготовить магазин</button>
+    </form>
+    <section hidden aria-labelledby="remaining-heading">
+      <h2 id="remaining-heading">Что осталось подключить</h2>
+      <ul id="remaining"></ul>
+    </section>
+    <button id="retry" type="button" hidden>Повторить подготовку</button>
+  </main>
+</body>
+</html>
