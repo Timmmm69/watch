@@ -242,7 +242,7 @@ export function AdminReturnsScreen({ csrfToken, returnId }: { csrfToken: string;
         <button className="min-h-11 px-4 underline" onClick={() => setConfirm(false)}>Не отклонять</button></section>}
       {detail.status === "COMPLETED" && detail.items.some(item => item.physicalAcceptanceAllowed) &&
         <section className="rounded border border-slate-600 p-4"><h2 className="text-xl font-semibold">Физический приём возврата</h2>
-          <p>В продажу поступят только полученные, проверенные и пригодные часы. Непригодное количество учитывается как потеря.</p>
+          <p>В продажу поступят только полученные и проверенные товары, пригодные к продаже. Остальные учитываются как потеря.</p>
           <form aria-label="Физический приём возврата" onSubmit={acceptPhysical} className="mt-3 space-y-4">
             {detail.items.filter(item => item.physicalAcceptanceAllowed).map(item => {
               const remaining = item.quantity - (item.inspectedQuantity ?? 0);
