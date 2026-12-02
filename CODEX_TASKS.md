@@ -1,9 +1,11 @@
 # Codex Implementation Tasks
 
+For independent-merchant onboarding and the commercial launch, use [the current plan and handoff in issue #18](https://github.com/Timmmm69/watch/issues/18). The queue below records the original implementation slices. For the three existing sales channels see section 33 of `FULL_BUILD_SPEC.md`.
+
 **Project:** Telegram Partner Commerce Platform  
-**Authoritative specification:** `FULL_BUILD_SPEC.md` v1.5-referral-native, Section 31 takes precedence for current business behavior
+**Current sales behavior:** `FULL_BUILD_SPEC.md`, section 33.
 **Purpose:** implementation queue for Codex  
-**Status:** active execution plan
+**Status:** original implementation queue through T52
 
 ## Operating rules
 

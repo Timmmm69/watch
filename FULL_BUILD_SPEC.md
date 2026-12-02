@@ -2332,3 +2332,5 @@ Implementation and verification details: [customer-partner-ux.md](docs/customer-
 # 33. Three independent sales channels — 2026-10-28
 
 The owner explicitly requested all three purchase scenarios together. Section 32's single partner-created-order restriction is superseded for new orders. DIRECT buyers purchase at retail P without a partner. PARTNER creators enter agreed R >= shop D and earn R-D. REFERRAL buyers purchase at P and the referring partner earns the owner-set fixed commission C. The purchase source belongs to the cart/order, not the inventory provider or a permanent buyer relationship. Retail and partner workspace views are explicit. Historical orders/migrations/commissions remain immutable. See docs/three-sales-channels.md for attribution, visibility, retries, money and rollout rules.
+
+The transition from this baseline to merchant-configurable commerce is tracked in [commercial launch plan #18](https://github.com/Timmmm69/watch/issues/18). As each change ships, update the affected business rules here and record implementation and verification status in #18.
