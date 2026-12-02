@@ -197,6 +197,7 @@ export function createApp({ shopSettings, ownerCatalog, checkReadiness, logger =
     const requireCsrf = createRequireCsrf(auth.csrfSecret, auth.appBaseUrl);
     const partnerState = (userId: string) =>
       partner ? partner.loadState(userId) : Promise.resolve<PartnerState>({ partner: null, partnerTermsReacceptRequired: false });
+    const partnerProgramEnabled = async () => (await shopSettings?.presentation())?.partnersEnabled !== false;
     const isOwner = (current: NonNullable<FastifyRequest["auth"]>) =>
       Boolean(shopSettings && current.user.telegramUserId === auth.ownerTelegramId && isAdmin(current, auth.adminIds()));
     if (shopSettings && auth.ownerTelegramId) {
@@ -235,7 +236,7 @@ export function createApp({ shopSettings, ownerCatalog, checkReadiness, logger =
       try {
         const identity = verifyTelegramInitData((body as { initData: string }).initData, auth.botToken!);
         const current = await auth.store.upsertUserAndIssueSession(identity, readSessionCookie(request.headers.cookie),
-          referral ? (client, user) => referral.processLaunch(client, user, identity) : undefined);
+          referral && await partnerProgramEnabled() ? (client, user) => referral.processLaunch(client, user, identity) : undefined);
         reply.header("Set-Cookie", serializeSessionCookie(current.token, current.session.expiresAt,
           new URL(auth.appBaseUrl).protocol === "https:"));
         const state = await partnerState(current.user.id);
@@ -431,6 +432,9 @@ export function createApp({ shopSettings, ownerCatalog, checkReadiness, logger =
 
     if (partner) {
       app.post("/api/v1/partner/onboarding", { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
+        if (!await partnerProgramEnabled()) return reply.code(403).send({
+          error: { code: "PARTNER_PROGRAM_DISABLED", message: "Partner program disabled", details: {}, requestId: request.id }
+        });
         const parsed = partnerOnboardingRequestSchema.safeParse(request.body);
         if (!parsed.success) {
           return reply.code(400).send({ error: { code: "VALIDATION_ERROR", message: "Invalid onboarding request", details: {}, requestId: request.id } });
@@ -445,6 +449,9 @@ export function createApp({ shopSettings, ownerCatalog, checkReadiness, logger =
 
     if (referral) {
       app.post("/api/v1/partner/referral-links", { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
+        if (!await partnerProgramEnabled()) return reply.code(403).send({
+          error: { code: "PARTNER_PROGRAM_DISABLED", message: "Partner program disabled", details: {}, requestId: request.id }
+        });
         const body = request.body;
         if (!body || typeof body !== "object" || Array.isArray(body) ||
             !Object.hasOwn(body, "productId") || Object.keys(body).some((key) => key !== "productId") ||

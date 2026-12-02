@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { pickupPointSchema } from "./shop-settings.js";
 
 export * from "./shop-settings.js";
 export * from "./admin-partners.js";
@@ -134,7 +135,7 @@ export type CartView = z.infer<typeof cartResponseSchema>;
 
 export const MAX_ORDER_TOTAL_MINOR = 2_000_000_000;
 const checkoutUuid = z.string().uuid().transform((value) => value.toLowerCase());
-export const checkoutRequestSchema = z.object({
+const deliveryCheckoutRequestSchema = z.object({
   items: z.array(z.object({
     variantId: checkoutUuid,
     quantity: z.number().int().min(1).max(99),
@@ -152,17 +153,20 @@ export const checkoutRequestSchema = z.object({
   salesTermsAccepted: z.literal(true),
   privacyAcknowledged: z.literal(true)
 }).strict();
+const pickupCheckoutRequestSchema = deliveryCheckoutRequestSchema.omit({ address: true })
+  .extend({ pickupPointId: checkoutUuid }).strict();
+export const checkoutRequestSchema = z.union([deliveryCheckoutRequestSchema, pickupCheckoutRequestSchema]);
 export type CheckoutRequest = z.infer<typeof checkoutRequestSchema>;
 export const checkoutResponseSchema = z.object({
   id: z.string().uuid(), publicNumber: z.string(), status: z.string(), currency: z.string(),
   subtotalMinor: moneyMinor, totalMinor: moneyMinor,
   salesTermsDocumentId: z.string().uuid(), privacyDocumentId: z.string().uuid(),
-  salesTermsAcceptedAt: z.string(), privacyAcknowledgedAt: z.string(), createdAt: z.string()
+  salesTermsAcceptedAt: z.string(), privacyAcknowledgedAt: z.string(), createdAt: z.string(), pickupPoint: pickupPointSchema.optional()
 });
 export type CheckoutOrder = z.infer<typeof checkoutResponseSchema>;
 
 // Expected D is a concurrency precondition, never a client-assigned price.
-export const dropshipCheckoutRequestSchema = checkoutRequestSchema.omit({
+export const dropshipCheckoutRequestSchema = deliveryCheckoutRequestSchema.omit({
   items: true, salesTermsDocumentId: true, salesTermsAccepted: true
 }).extend({
   items: z.array(z.object({
@@ -258,15 +262,20 @@ export interface OrderFinanceResponse {
   obligations: { id: string; kind: string; outstandingMinor: number }[];
 }
 
-export const orderStatusSchema = z.enum(["PLACED", "CONFIRMED", "FULFILLING", "SHIPPED", "DELIVERED", "COMPLETED", "CANCELLED", "DELIVERY_FAILED"]);
+export const orderStatusSchema = z.enum(["PLACED", "CONFIRMED", "FULFILLING", "READY_FOR_PICKUP", "SHIPPED", "DELIVERED", "COMPLETED", "CANCELLED", "DELIVERY_FAILED"]);
 export type OrderStatus = z.infer<typeof orderStatusSchema>;
-export const adminOrderTargets = ["CONFIRMED", "FULFILLING", "SHIPPED", "DELIVERED", "CANCELLED", "DELIVERY_FAILED"] as const;
+export const adminOrderTargets = ["CONFIRMED", "FULFILLING", "READY_FOR_PICKUP", "SHIPPED", "DELIVERED", "CANCELLED", "DELIVERY_FAILED"] as const;
 export type AdminOrderTarget = typeof adminOrderTargets[number];
 export const allowedAdminOrderTransitions: Record<OrderStatus, readonly AdminOrderTarget[]> = {
   PLACED: ["CONFIRMED", "CANCELLED"], CONFIRMED: ["FULFILLING", "CANCELLED"],
   FULFILLING: ["SHIPPED", "CANCELLED"], SHIPPED: ["DELIVERED"],
-  DELIVERED: [], COMPLETED: [], CANCELLED: [], DELIVERY_FAILED: []
+  READY_FOR_PICKUP: [], DELIVERED: [], COMPLETED: [], CANCELLED: [], DELIVERY_FAILED: []
 };
+export function adminOrderTransitions(status: OrderStatus, pickup: boolean): readonly AdminOrderTarget[] {
+  if (pickup && status === "FULFILLING") return ["READY_FOR_PICKUP", "CANCELLED"];
+  if (pickup && status === "READY_FOR_PICKUP") return ["DELIVERED", "CANCELLED"];
+  return allowedAdminOrderTransitions[status];
+}
 // Accept COMPLETED syntactically so the API can return SYSTEM_TRANSITION_ONLY.
 export const adminOrderTransitionSchema = z.object({
   toStatus: orderStatusSchema, note: z.string().trim().max(500).optional()
@@ -282,7 +291,7 @@ export type AdminOrderListQuery = z.infer<typeof adminOrderListQuerySchema>;
 
 export type ReservationTarget = "CONSUMED" | "RELEASED";
 export const allowedReservationTargets: Record<OrderStatus, readonly ReservationTarget[]> = {
-  PLACED: [], CONFIRMED: [], FULFILLING: [], CANCELLED: [],
+  PLACED: [], CONFIRMED: [], FULFILLING: [], READY_FOR_PICKUP: [], CANCELLED: [],
   SHIPPED: ["CONSUMED"], DELIVERED: ["CONSUMED"], COMPLETED: ["CONSUMED"], DELIVERY_FAILED: ["RELEASED"]
 };
 export const reservationReconcileSchema = z.object({
@@ -335,7 +344,8 @@ export const buyerOrderListItemSchema = z.object({
   currency: z.string().length(3),
   itemCount: z.number().int().min(0),
   createdAt: z.string().datetime(),
-  salesChannel: z.enum(["DIRECT", "REFERRAL", "PARTNER"]).optional()
+  salesChannel: z.enum(["DIRECT", "REFERRAL", "PARTNER"]).optional(),
+  pickup: z.literal(true).optional()
 });
 
 export const buyerOrderDetailSchema = z.object({
@@ -348,6 +358,7 @@ export const buyerOrderDetailSchema = z.object({
   items: z.array(buyerOrderItemSchema),
   timeline: z.array(orderTimelineEntrySchema),
   fulfillment: fulfillmentDetailSchema.nullable(),
+  pickupPoint: pickupPointSchema.optional(),
   supportContact: z.string(),
   createdAt: z.string().datetime(),
   salesChannel: z.enum(["DIRECT", "REFERRAL", "PARTNER"]).optional()

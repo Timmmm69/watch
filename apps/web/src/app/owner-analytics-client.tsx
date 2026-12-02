@@ -81,7 +81,7 @@ export function OwnerAnalyticsScreen({ dashboard=false, canConfigure, shop }: {
     <nav aria-label="Администрирование" className="flex flex-wrap gap-5"><Link href="/admin">Обзор</Link><Link href="/admin/orders">Заказы</Link>
       {canConfigure && <Link href="/admin/settings">Настройки магазина</Link>}
       <Link href="/admin/returns">Возвраты</Link><Link href="/admin/payouts">Выплаты</Link><Link href="/admin/inventory">Склад</Link>
-      <Link href="/admin/partners">Партнёры</Link><Link href="/admin/analytics">Аналитика</Link><Link href="/shop">Магазин</Link></nav>
+      {shop?.partnersEnabled !== false && <Link href="/admin/partners">Партнёры</Link>}<Link href="/admin/analytics">Аналитика</Link><Link href="/shop">Магазин</Link></nav>
     <h1 className="text-2xl font-semibold">{queue ? "Рабочая очередь" : dashboard ? "Рабочий обзор владельца" : "Аналитика владельца"}</h1>
     {!blocked && !queue && <form onSubmit={apply} className="flex flex-wrap items-end gap-4">
       <label className="grid gap-2">С даты ({shop ? timeZone : "Минск"})<input type="date" className={inputClass} required value={dates.from} onChange={e=>setDates({...dates,from:e.target.value})}/></label>

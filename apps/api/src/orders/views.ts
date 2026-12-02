@@ -2,7 +2,8 @@ import type { Pool } from "pg";
 import {
   type BuyerOrderListQuery,
   type PartnerOrderListQuery,
-  type OrderStatus
+  type OrderStatus,
+  type PickupPoint
 } from "@watch/contracts";
 
 export class OrderViewError extends Error {
@@ -23,6 +24,8 @@ interface OrderRow {
   created_at: Date;
   confirmed_at: Date | null;
   fulfilling_at: Date | null;
+  pickup_point?: PickupPoint | null;
+  pickup_ready_at?: Date | null;
   shipped_at: Date | null;
   delivered_at: Date | null;
   completed_at: Date | null;
@@ -58,6 +61,7 @@ function timeline(row: OrderRow) {
     ...Object.entries({
       CONFIRMED: row.confirmed_at,
       FULFILLING: row.fulfilling_at,
+      READY_FOR_PICKUP: row.pickup_ready_at,
       SHIPPED: row.shipped_at,
       DELIVERED: row.delivered_at,
       COMPLETED: row.completed_at,
@@ -83,6 +87,7 @@ function baseDetail(row: OrderRow, supportContact: string) {
     totalMinor: row.total_minor,
     commissionEligibleSnapshot: row.commission_eligible_snapshot,
     timeline: timeline(row),
+    ...(row.pickup_point ? { pickupPoint: row.pickup_point } : {}),
     supportContact,
     createdAt: row.created_at.toISOString()
   };
@@ -114,6 +119,7 @@ export class OrderViewService {
         salesChannel: salesChannel(row),
         publicNumber: row.public_number,
         status: row.status,
+        ...(row.pickup_point ? { pickup: true as const } : {}),
         totalMinor: row.total_minor,
         currency: row.currency,
         itemCount: Number(row.item_count),

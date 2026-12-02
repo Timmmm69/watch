@@ -1,5 +1,17 @@
 import { z } from "zod";
 
+export const pickupPointSchema = z.object({
+  id: z.string().uuid().transform((id) => id.toLowerCase()),
+  name: z.string().trim().min(1).max(120),
+  address: z.string().trim().min(5).max(500),
+  hours: z.string().trim().min(1).max(250),
+}).strict();
+export const shopPickupPointSchema = pickupPointSchema.extend({ enabled: z.boolean() });
+const pickupPointsSchema = z.array(shopPickupPointSchema).max(10)
+  .refine((points) => new Set(points.map((point) => point.id)).size === points.length, "Повторяющаяся точка выдачи");
+export type PickupPoint = z.infer<typeof pickupPointSchema>;
+export type ShopPickupPoint = z.infer<typeof shopPickupPointSchema>;
+
 export const shopSettingsInputSchema = z.object({
   version: z.number().int().min(0).max(2147483646),
   shopName: z.string().trim().min(1).max(120),
@@ -10,6 +22,7 @@ export const shopSettingsInputSchema = z.object({
     catch { return false; }
   }, "Укажите часовой пояс IANA"),
   fulfillment: z.enum(["DELIVERY", "PICKUP", "BOTH"]),
+  pickupPoints: pickupPointsSchema.optional(),
   partnersEnabled: z.boolean(),
 }).strict();
 
@@ -18,7 +31,9 @@ export type ShopSettings = Omit<ShopSettingsInput, "currency"> & {
   currency: string;
   effectiveAt: string | null;
 };
-export type ShopPresentation = Omit<ShopSettings, "version" | "effectiveAt">;
+export type ShopPresentation = Omit<ShopSettings, "version" | "effectiveAt" | "pickupPoints"> & {
+  pickupPoints?: PickupPoint[] | undefined;
+};
 
 export const shopPreviewInputSchema = z.object({
   settings: shopSettingsInputSchema,

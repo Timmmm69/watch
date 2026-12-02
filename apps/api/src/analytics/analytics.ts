@@ -101,8 +101,8 @@ export class AnalyticsService {
         'activePartners',(SELECT COUNT(*) FROM partners WHERE status='ACTIVE'),'blockedPartners',(SELECT COUNT(*) FROM partners WHERE status='BLOCKED'),
         'orders',(SELECT COUNT(*) FROM orders),'returns',(SELECT COUNT(*) FROM returns),'payouts',(SELECT COUNT(*) FROM payouts)) AS summaries,
       json_build_object(
-        'overdueOrders',(SELECT COUNT(*) FROM orders WHERE status IN ('PLACED','CONFIRMED','FULFILLING','SHIPPED')
-          AND COALESCE(shipped_at,fulfilling_at,confirmed_at,created_at) <= now()-$2*interval '1 second'),
+        'overdueOrders',(SELECT COUNT(*) FROM orders o WHERE status::text IN ('PLACED','CONFIRMED','FULFILLING','READY_FOR_PICKUP','SHIPPED')
+          AND COALESCE(shipped_at,(to_jsonb(o)->>'pickup_ready_at')::timestamptz,fulfilling_at,confirmed_at,created_at) <= now()-$2*interval '1 second'),
         'placedOrders',(SELECT COUNT(*) FROM orders WHERE status='PLACED'),
         'reconciliationPending',(SELECT COUNT(*) FROM inventory_reservations r JOIN orders o ON o.id=r.order_id
           WHERE r.status='ACTIVE' AND o.status IN ('SHIPPED','DELIVERED','COMPLETED','DELIVERY_FAILED')),

@@ -63,7 +63,9 @@ describe.skipIf(!databaseUrl)("Referral attribution against PostgreSQL", () => {
     ]);
     expect(same.id).toBe(first.id);
     genericLinkId = first.id;
-    genericToken = first.url.split("r_")[1]!;
+    const launchParameter = new URL(first.url).searchParams.get("startapp");
+    expect(launchParameter).toMatch(/^r_[A-Za-z0-9_-]{32}$/);
+    genericToken = launchParameter!.slice(2);
     expect(genericToken).toMatch(/^[A-Za-z0-9_-]{32}$/);
     const product = await referral!.getOrCreate(ids.partnerUser, ids.product);
     productLinkId = product.id;
@@ -108,7 +110,8 @@ describe.skipIf(!databaseUrl)("Referral attribution against PostgreSQL", () => {
     try {
       await latestClient.query("BEGIN");
       await latestClient.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [ids.buyer]);
-      expect(await referral!.processLaunch(latestClient, buyer, identity(`r_${replacement.url.split("r_")[1]}`))).toMatch(/^\/shop(?:\?referral=offer)?$/);
+      const startParameter = new URL(replacement.url).searchParams.get("startapp")!;
+      expect(await referral!.processLaunch(latestClient, buyer, identity(startParameter))).toMatch(/^\/shop(?:\?referral=offer)?$/);
       const latest = await referral!.latestValidTouch(latestClient, ids.buyer);
       expect(latest?.referralLinkId).toBe(replacement.id);
       await latestClient.query("COMMIT");

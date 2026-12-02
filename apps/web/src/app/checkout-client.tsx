@@ -3,13 +3,14 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { PickupPoint, ShopPresentation } from "@watch/contracts";
 import type { ContextualCart } from "./cart-client";
 import { orderStatuses } from "./order-status";
 
 type Document = { id: string; version: string; contentMarkdown: string };
 type Documents = { SALES_TERMS: Document; PRIVACY: Document };
 type Fields = { recipientName: string; phone: string; address: string; comment: string };
-type Order = { publicNumber: string; totalMinor: number; currency: string; status: string };
+type Order = { publicNumber: string; totalMinor: number; currency: string; status: string; pickupPoint?: PickupPoint };
 const labels: Record<keyof Fields, string> = {
   recipientName: "Имя получателя", phone: "Телефон", address: "Адрес и детали доставки", comment: "Комментарий (необязательно)"
 };
@@ -24,7 +25,9 @@ const messages: Record<string, string> = {
   AUTH_REQUIRED: "Откройте приложение заново через Telegram.", SESSION_EXPIRED: "Откройте приложение заново через Telegram.",
   VALIDATION_ERROR: "Проверьте поля, отмеченные ошибкой.", IDEMPOTENCY_CONFLICT: "Данные заказа изменились. Проверьте форму перед повторной отправкой.",
   ORDER_TOTAL_LIMIT_EXCEEDED: "Сумма заказа превышает допустимый предел. Измените корзину.",
-  CART_LINE_LIMIT_EXCEEDED: "В корзине может быть не больше 100 разных товаров."
+  CART_LINE_LIMIT_EXCEEDED: "В корзине может быть не больше 100 разных товаров.",
+  DELIVERY_UNAVAILABLE: "Магазин изменил способы получения. Проверьте их перед оформлением.",
+  PICKUP_POINT_UNAVAILABLE: "Точка выдачи больше не принимает заказы. Выберите доступную точку."
 };
 const money = (minor: number, currency: string) => new Intl.NumberFormat("ru-BY", { style: "currency", currency }).format(minor / 100);
 class ApiError extends Error {
@@ -33,8 +36,14 @@ class ApiError extends Error {
   }
 }
 
-export function CheckoutScreen({ csrfToken }: { csrfToken: string }) {
+export function CheckoutScreen({ csrfToken, shop }: { csrfToken: string; shop?: ShopPresentation | undefined }) {
   const router = useRouter();
+  const [profile, setProfile] = useState(shop);
+  const [method, setMethod] = useState<"PICKUP" | "DELIVERY">("DELIVERY");
+  const [pointId, setPointId] = useState("");
+  const pickup = profile?.fulfillment === "PICKUP" || (profile?.fulfillment === "BOTH" && method === "PICKUP");
+  const point = profile?.pickupPoints?.find((entry) => entry.id === pointId);
+  const visibleFields = (Object.keys(labels) as (keyof Fields)[]).filter((field) => !pickup || field !== "address");
   const [cart, setCart] = useState<ContextualCart | null>(null);
   const [documents, setDocuments] = useState<Documents | null>(null);
   const currentDocuments = useRef<Documents | null>(null);
@@ -125,7 +134,8 @@ export function CheckoutScreen({ csrfToken }: { csrfToken: string }) {
   };
   const submit = async () => {
     if (busy.current || !cart || !documents || !legalReady || readOnly) return;
-    const errors = Object.fromEntries((Object.keys(fields) as (keyof Fields)[]).map((name) => [name, validate(name)]));
+    if (pickup && !point) return;
+    const errors = Object.fromEntries(visibleFields.map((name) => [name, validate(name)]));
     setFieldErrors(errors);
     if (Object.values(errors).some(Boolean)) {
       const name = Object.keys(errors).find((key) => errors[key]);
@@ -134,7 +144,8 @@ export function CheckoutScreen({ csrfToken }: { csrfToken: string }) {
     if (!cart.canCheckout || !accepted.SALES_TERMS || !accepted.PRIVACY || (priceConfirmation && !priceConfirmed)) return;
     const body = { items: cart.items.map((item) => ({ variantId: item.variantId.toLowerCase(), quantity: item.quantity,
       expectedUnitPriceMinor: item.priceMinor })).sort((a, b) => a.variantId.localeCompare(b.variantId)),
-      recipientName: fields.recipientName.trim(), phone: fields.phone.replace(/\D/g, ""), address: fields.address.trim(), comment: fields.comment.trim(),
+      recipientName: fields.recipientName.trim(), phone: fields.phone.replace(/\D/g, ""), comment: fields.comment.trim(),
+      ...(pickup ? { pickupPointId: point!.id } : { address: fields.address.trim() }),
       salesTermsDocumentId: documents.SALES_TERMS.id.toLowerCase(), privacyDocumentId: documents.PRIVACY.id.toLowerCase(),
       salesTermsAccepted: true, privacyAcknowledged: true };
     const fingerprint = JSON.stringify(body);
@@ -147,6 +158,11 @@ export function CheckoutScreen({ csrfToken }: { csrfToken: string }) {
       const failure = cause as ApiError;
       setError(failure instanceof ApiError ? failure.message : "Ответ не получен. Повторите отправку: для тех же данных используется тот же ключ заказа.");
       try {
+        if (failure.code === "PICKUP_POINT_UNAVAILABLE" || failure.code === "DELIVERY_UNAVAILABLE") {
+          setPointId("");
+          setProfile((await request("/api/v1/auth/session")).shop);
+          return;
+        }
         if (failure.code === "CART_CHANGED" && failure.details?.reason === "REFERRAL_UNAVAILABLE") {
           await loadCart();
           setError("Ссылка партнёра больше недоступна. Вернитесь в корзину и выберите обычную покупку.");
@@ -172,6 +188,7 @@ export function CheckoutScreen({ csrfToken }: { csrfToken: string }) {
     <h1 className="my-5 text-2xl font-semibold">{order ? "Заказ создан" : "Оформление заказа"}</h1>
     {order ? <section aria-live="polite"><p className="text-xl">Заказ {order.publicNumber}</p><p>Статус: {orderStatuses[order.status] ?? order.status}</p>
       <p>Итого: {money(order.totalMinor, order.currency)}</p><p className="my-4">Заказ создан. Ожидайте подтверждения оператора.</p>
+      {order.pickupPoint && <p className="mb-4">Самовывоз: {order.pickupPoint.name}, {order.pickupPoint.address} · {order.pickupPoint.hours}</p>}
       <Link href={`/orders/${encodeURIComponent(order.publicNumber)}`} className="mr-4 inline-flex min-h-11 items-center underline">Посмотреть заказ</Link>
       <Link href="/shop" className="inline-flex min-h-11 items-center underline">Продолжить покупки</Link></section> : <>
       {error && <p role="alert" className="my-4 text-danger">{error}</p>}
@@ -190,7 +207,25 @@ export function CheckoutScreen({ csrfToken }: { csrfToken: string }) {
           onChange={(event) => setPriceConfirmed(event.target.checked)} />Я проверил и принимаю новую сумму заказа</label>}
       </section>}
       <form ref={form} noValidate onSubmit={(event) => { event.preventDefault(); void submit(); }} className="space-y-5">
-        {(Object.keys(labels) as (keyof Fields)[]).map((name) => <div key={name}>
+        {profile?.fulfillment === "BOTH" && <label className="block">
+          <span className="mb-2 block">Способ получения</span>
+          <select className="app-input min-h-11 w-full" value={method} disabled={pending || readOnly}
+            onChange={(event) => setMethod(event.target.value === "PICKUP" ? "PICKUP" : "DELIVERY")}>
+            <option value="DELIVERY">Доставка</option><option value="PICKUP">Самовывоз</option>
+          </select>
+        </label>}
+        {pickup && <section className="app-panel space-y-2" aria-label="Самовывоз">
+          {profile?.pickupPoints?.length ? <><label className="block">
+            <span className="mb-2 block">Точка самовывоза</span>
+            <select className="app-input min-h-11 w-full" value={pointId} disabled={pending || readOnly}
+              onChange={(event) => setPointId(event.target.value)} required>
+              <option value="">Выберите точку</option>
+              {profile.pickupPoints.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+            </select>
+          </label>{point && <div><p>{point.address}</p><p>{point.hours} · {profile.timezone}</p></div>}</>
+            : <p>Сейчас нет доступных точек самовывоза.</p>}
+        </section>}
+        {visibleFields.map((name) => <div key={name}>
           <label htmlFor={name} className="mb-2 block">{labels[name]}</label>
           {name === "address" || name === "comment" ? <textarea id={name} name={name} value={fields[name]} disabled={pending || readOnly}
             aria-invalid={Boolean(fieldErrors[name])} aria-describedby={`${name}-error`} className="app-input min-h-24 w-full p-3"
@@ -211,7 +246,7 @@ export function CheckoutScreen({ csrfToken }: { csrfToken: string }) {
             {type === "SALES_TERMS" ? "Принимаю текущие условия продажи" : "Ознакомлен(а) с текущей политикой конфиденциальности"}</label>
         </section>)}
         <div className="sticky bottom-0 border-t border-hairline bg-canvas py-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
-          <button type="submit" disabled={pending || readOnly || !cart?.canCheckout || !legalReady || !accepted.SALES_TERMS || !accepted.PRIVACY || (priceConfirmation && !priceConfirmed) || (cart?.purchaseContext?.channel === "REFERRAL" && cart.purchaseContext.available === false)}
+          <button type="submit" disabled={pending || readOnly || (pickup && !point) || !cart?.canCheckout || !legalReady || !accepted.SALES_TERMS || !accepted.PRIVACY || (priceConfirmation && !priceConfirmed) || (cart?.purchaseContext?.channel === "REFERRAL" && cart.purchaseContext.available === false)}
             className="app-button app-button-primary min-h-11 w-full px-4 disabled:opacity-40">{pending ? "Отправка…" : "Создать заказ"}</button>
           {pending && <span role="status" className="animate-pulse">Создаём заказ…</span>}
         </div>

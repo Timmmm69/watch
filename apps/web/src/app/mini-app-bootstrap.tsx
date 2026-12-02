@@ -92,7 +92,11 @@ export function MiniAppBootstrap({ screen = "shop", orderId, returnId, payoutId,
       router.replace(destination);
     } else if (!state.auth?.partner) router.replace("/partner");
   };
-  if (state.auth && screen === "partner") return <PartnerDashboard auth={state.auth} onAccepted={accepted} />;
+  const partnersEnabled = state.auth?.shop?.partnersEnabled !== false;
+  if (state.auth && !partnersEnabled && (screen === "onboarding" || (screen === "partner" && !state.auth.partner))) {
+    return <main className="app-shell min-h-dvh bg-canvas text-ink"><p>Магазин принимает розничные заказы.</p><a href="/shop">В каталог</a></main>;
+  }
+  if (state.auth && screen === "partner") return <PartnerDashboard auth={state.auth} onAccepted={accepted} partnersEnabled={partnersEnabled} />;
   if (state.auth && screen === "onboarding") return <main className="app-shell min-h-dvh bg-canvas text-ink"><div className="mx-auto max-w-3xl"><PartnerOnboarding auth={state.auth} onAccepted={accepted} /></div></main>;
   if (state.auth && screen === "orders") return <OrdersScreen key={publicNumber ?? "list"} publicNumber={publicNumber} />;
   if (state.auth && screen === "partnerOrders") return state.auth.partner
@@ -132,10 +136,10 @@ export function MiniAppBootstrap({ screen = "shop", orderId, returnId, payoutId,
   // Retail checkout is always available. The partner workflow is an explicit mode so a
   // partner can also buy personally without exposing partner prices to that purchase.
   const partnerOrderMode = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("mode") === "partner";
-  if (state.auth && partnerOrderMode && screen === "checkout") return <DropshipCheckoutScreen csrfToken={state.auth.csrfToken}
+  if (state.auth && partnerOrderMode && screen === "checkout" && state.auth.shop?.partnersEnabled !== false && state.auth.shop?.fulfillment !== "PICKUP") return <DropshipCheckoutScreen csrfToken={state.auth.csrfToken}
     supportContact={state.auth.supportContact} partner={state.auth.partner ?? null} termsReacceptRequired={state.auth.partnerTermsReacceptRequired ?? false} />;
   if (state.auth && screen === "cart") return <CartScreen csrfToken={state.auth.csrfToken} />;
-  if (state.auth && screen === "checkout") return <CheckoutScreen csrfToken={state.auth.csrfToken} />;
+  if (state.auth && screen === "checkout") return <CheckoutScreen csrfToken={state.auth.csrfToken} shop={state.auth.shop} />;
   if (state.auth) return <Storefront name={state.auth.user.firstName} csrfToken={state.auth.csrfToken}
     supportContact={state.auth.supportContact} nativeCommerce={state.auth.nativeCommerce ?? false} partner={state.auth.shop?.partnersEnabled === false ? null : state.auth.partner ?? null} partnerTermsReacceptRequired={state.auth.partnerTermsReacceptRequired ?? false} shop={state.auth.shop} />;
   return <main className="app-shell flex min-h-dvh items-center justify-center bg-canvas text-ink">

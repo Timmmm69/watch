@@ -19,8 +19,8 @@ const workSelects: Record<OwnerQueue, string> = {
   new: `SELECT o.id::text,o.public_number AS label,o.status::text AS detail,'/admin/orders/'||o.id AS href
     FROM orders o WHERE o.status='PLACED'`,
   overdue: `SELECT o.id::text,o.public_number AS label,o.status::text AS detail,'/admin/orders/'||o.id AS href
-    FROM orders o WHERE o.status IN ('PLACED','CONFIRMED','FULFILLING','SHIPPED')
-    AND COALESCE(o.shipped_at,o.fulfilling_at,o.confirmed_at,o.created_at)<=now()-$1::int*interval '1 second'
+    FROM orders o WHERE o.status::text IN ('PLACED','CONFIRMED','FULFILLING','READY_FOR_PICKUP','SHIPPED')
+    AND COALESCE(o.shipped_at,(to_jsonb(o)->>'pickup_ready_at')::timestamptz,o.fulfilling_at,o.confirmed_at,o.created_at)<=now()-$1::int*interval '1 second'
     AND NOT(order_uses_native_inventory(o.id) AND o.status='SHIPPED'
       AND NOT EXISTS(SELECT 1 FROM order_items i WHERE i.order_id=o.id AND i.quantity>COALESCE((
         SELECT sum(ri.quantity) FROM return_items ri JOIN returns r ON r.id=ri.return_id

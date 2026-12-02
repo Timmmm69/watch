@@ -4,16 +4,20 @@ import Link from "next/link";
 import { OrderFinance } from "./order-finance-client";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import type { PickupPoint } from "@watch/contracts";
 
 const labels: Record<string, string> = { PLACED: "Создан", CONFIRMED: "Подтверждён", FULFILLING: "Собирается", SHIPPED: "Отправлен",
-  DELIVERED: "Доставлен", COMPLETED: "Завершён", CANCELLED: "Отменён", DELIVERY_FAILED: "Не доставлен" };
+  READY_FOR_PICKUP: "Готов к выдаче", DELIVERED: "Доставлен", COMPLETED: "Завершён", CANCELLED: "Отменён", DELIVERY_FAILED: "Не доставлен" };
 const actions: Record<string, string> = { CONFIRMED: "Подтвердить заказ", FULFILLING: "Начать сборку", SHIPPED: "Подтвердить отправку",
-  DELIVERED: "Подтвердить доставку покупателю", CANCELLED: "Отменить заказ" };
+  READY_FOR_PICKUP: "Отметить готовность к выдаче", DELIVERED: "Подтвердить доставку покупателю", CANCELLED: "Отменить заказ" };
+const statusLabel = (status: string, point?: PickupPoint) => point && status === "DELIVERED" ? "Выдан" : labels[status];
+const actionLabel = (status: string, point?: PickupPoint) => point && status === "DELIVERED" ? "Выдать заказ" : actions[status];
 const reservationLabels: Record<string, string> = { ACTIVE: "Активен", RELEASED: "Освобождён", CONSUMED: "Использован" };
 const sourceLabels: Record<string, string> = { OK: "Данные доступны", UNINITIALIZED: "Нет данных об остатке", MISSING: "Товар не найден в источнике остатков", INVALID: "Ошибка данных остатков" };
 type Order = { id: string; publicNumber: string; status: string; totalMinor: number; currency: string; overdue: boolean;
   salesChannel?: "DIRECT" | "REFERRAL" | "PARTNER";
   economicRegime?: string; nativeInventory?: boolean;
+  pickupPoint?: PickupPoint;
   partnerIdSnapshot: string | null; attributionTouchId: string | null; commissionEligibleSnapshot: boolean; allowedTransitions: string[];
   completionEligibleAt: string | null; timeline: { status: string; at: string }[];
   fulfillment?: { recipientName: string | null; phone: string | null; address: string | null; comment: string | null; redactedAt: string | null } | null;
@@ -168,11 +172,14 @@ export function AdminOrdersScreen({ csrfToken, orderId }: { csrfToken: string; o
       {!result.items.length && <p>По выбранным условиям заказов нет. Измените фильтры.</p>}
       <ul className="space-y-3">{result.items.map((item) => <li key={item.id} className="rounded bg-slate-900 p-4">
         <Link className="inline-flex min-h-11 items-center underline" href={`/admin/orders/${item.id}`}>{item.publicNumber}</Link>
-        <p>{labels[item.status]} · {money(item.totalMinor, item.currency)}{item.overdue ? " · Просрочен" : ""}</p><p className="text-sm text-slate-400">{item.salesChannel === "DIRECT" ? "Покупка в магазине" : item.salesChannel === "REFERRAL" ? "Покупка по ссылке партнёра" : item.salesChannel === "PARTNER" ? "Оформлено продавцом" : "Исторический заказ"}</p></li>)}</ul>
+        <p>{statusLabel(item.status, item.pickupPoint)} · {money(item.totalMinor, item.currency)}{item.overdue ? " · Просрочен" : ""}</p><p className="text-sm text-slate-400">{item.pickupPoint ? "Самовывоз" : item.salesChannel === "DIRECT" ? "Покупка в магазине" : item.salesChannel === "REFERRAL" ? "Покупка по ссылке партнёра" : item.salesChannel === "PARTNER" ? "Оформлено продавцом" : "Исторический заказ"}</p></li>)}</ul>
       <nav aria-label="Страницы заказов" className="flex gap-4"><button className="min-h-11" disabled={result.page <= 1 || loading} onClick={() => turnPage(result.page - 1)}>Назад</button>
         <span>Страница {result.page}</span><button className="min-h-11" disabled={result.page * result.limit >= result.total || loading} onClick={() => turnPage(result.page + 1)}>Далее</button></nav></>}
     {order && !blocked && <>
-      <h2 className="text-xl">{order.publicNumber}</h2><p>{labels[order.status]} · {money(order.totalMinor, order.currency)}{order.overdue ? " · Просрочен" : ""}</p><p>{order.salesChannel === "DIRECT" ? "Покупка в магазине" : order.salesChannel === "REFERRAL" ? "Покупка по ссылке партнёра" : order.salesChannel === "PARTNER" ? "Оформлено продавцом" : "Исторический заказ"}</p>
+      <h2 className="text-xl">{order.publicNumber}</h2><p>{statusLabel(order.status, order.pickupPoint)} · {money(order.totalMinor, order.currency)}{order.overdue ? " · Просрочен" : ""}</p><p>{order.salesChannel === "DIRECT" ? "Покупка в магазине" : order.salesChannel === "REFERRAL" ? "Покупка по ссылке партнёра" : order.salesChannel === "PARTNER" ? "Оформлено продавцом" : "Исторический заказ"}</p>
+      {order.pickupPoint && <section className="app-panel" aria-label="Самовывоз">
+        <h2 className="font-semibold">{order.pickupPoint.name}</h2><p>{order.pickupPoint.address}</p><p>{order.pickupPoint.hours}</p>
+      </section>}
       {["SHIPPED", "DELIVERED", "COMPLETED"].includes(order.status) && orderId &&
         <p><Link className="inline-flex min-h-11 items-center underline" href={`/admin/returns?order=${orderId}`}>Оформить возврат</Link>
           {order.status === "SHIPPED" && " · В том числе отказ от получения или недоставка"}</p>}
@@ -180,10 +187,11 @@ export function AdminOrdersScreen({ csrfToken, orderId }: { csrfToken: string; o
         <p>{order.fulfillment.recipientName}</p><p>{order.fulfillment.phone}</p><p>{order.fulfillment.address}</p><p>{order.fulfillment.comment}</p></> : <p>Контактные данные не сохранены или удалены.</p>}</section>
       <section><h2 className="font-semibold">Товары</h2>{order.items?.map((item) => <article key={item.id} className="my-3 rounded bg-slate-900 p-4">
         <h3>{item.title} · {item.sku}</h3><p>{item.quantity} шт. × {money(item.unitPriceMinor, order.currency)} = {money(item.lineTotalMinor, order.currency)}</p>
-        <p>{JSON.stringify(item.attributes)}</p><p>{order.economicRegime === "DROPSHIP_MARKUP" ? "Наценка за единицу" : "Комиссия за единицу"}: {money(item.partnerCommissionUnitMinor, order.currency)}</p>
+        <p>{JSON.stringify(item.attributes)}</p>{(!order.pickupPoint || order.salesChannel !== "DIRECT") &&
+          <p>{order.economicRegime === "DROPSHIP_MARKUP" ? "Наценка за единицу" : "Комиссия за единицу"}: {money(item.partnerCommissionUnitMinor, order.currency)}</p>}
         {item.supplierSettlementUnitMinor !== null && <p>Расчёт с поставщиком за единицу: {money(item.supplierSettlementUnitMinor, order.currency)}</p>}</article>)}</section>
-      <section><h2 className="font-semibold">Атрибуция</h2><p>Партнёр: {order.partnerIdSnapshot ?? "Органический заказ"}</p>
-        <p>{order.economicRegime === "DROPSHIP_MARKUP" ? "Касание:" : "Реферальный переход:"} {order.attributionTouchId ?? (order.economicRegime === "DROPSHIP_MARKUP" ? "Нет" : "Нет реферального перехода")}</p><p>{order.economicRegime === "DROPSHIP_MARKUP" ? "Право на комиссию при создании:" : "Комиссия предусмотрена при оформлении:"} {order.commissionEligibleSnapshot ? "Да" : "Нет"}</p></section>
+      {(!order.pickupPoint || order.salesChannel !== "DIRECT") && <section><h2 className="font-semibold">Атрибуция</h2><p>Партнёр: {order.partnerIdSnapshot ?? "Органический заказ"}</p>
+        <p>{order.economicRegime === "DROPSHIP_MARKUP" ? "Касание:" : "Реферальный переход:"} {order.attributionTouchId ?? (order.economicRegime === "DROPSHIP_MARKUP" ? "Нет" : "Нет реферального перехода")}</p><p>{order.economicRegime === "DROPSHIP_MARKUP" ? "Право на комиссию при создании:" : "Комиссия предусмотрена при оформлении:"} {order.commissionEligibleSnapshot ? "Да" : "Нет"}</p></section>}
       <section><h2 className="font-semibold">Резервы</h2>{order.reservations?.map((r) => <div key={r.id} className="my-3 break-all rounded bg-slate-900 p-4">
         <p>{r.id} · {reservationLabels[r.status] ?? "Неизвестен"} · {r.quantity} шт.</p><p>Способ сверки: {r.reconciliationMethod === "MANUAL" ? "Ручная" : r.reconciliationMethod === "SOURCE_PROOF" ? "Подтверждение источника" : "Не выполнена"} {r.reconciliationReference}</p>
         <p>Источник: {sourceLabels[r.sourceStatus ?? ""] ?? "Нет данных"} · версия {r.sourceVersion ?? "Нет"}</p><p>Данные синхронизации: {r.lastSuccessfulSyncRunId ?? "Нет"}</p>
@@ -203,12 +211,13 @@ export function AdminOrdersScreen({ csrfToken, orderId }: { csrfToken: string; o
           <button type="button" className="min-h-11 px-4 underline" disabled={!!pending} onClick={() => { setReconcile(null); setAttested(false); }}>Закрыть форму сверки</button>
         </form>}</div>)}</section>
       {(order.nativeInventory || order.economicRegime === "DROPSHIP_MARKUP") && <OrderFinance orderId={order.id} request={request} />}
-      <section><h2 className="font-semibold">История статусов</h2><ol>{order.timeline.map((item) => <li key={item.status}>{labels[item.status]} · {date(item.at)}</li>)}</ol>
+      <section><h2 className="font-semibold">История статусов</h2><ol>{order.timeline.map((item) => <li key={item.status}>{statusLabel(item.status, order.pickupPoint)} · {date(item.at)}</li>)}</ol>
         {order.completionEligibleAt && <p>Автоматическое завершение возможно не раньше {date(order.completionEligibleAt)}.</p>}</section>
       <section className="flex flex-wrap gap-3">{order.allowedTransitions.map((target) => <button key={target} className="min-h-11 rounded bg-primary text-on-primary px-4"
-        disabled={!!pending || loading} onClick={() => { setConfirm(target); setReconcile(null); setAttested(false); }}>{pending === target ? "Сохранение…" : actions[target]}</button>)}</section>
+        disabled={!!pending || loading} onClick={() => { setConfirm(target); setReconcile(null); setAttested(false); }}>{pending === target ? "Сохранение…" : actionLabel(target, order.pickupPoint)}</button>)}</section>
       {confirm && <section aria-label="Подтверждение действия" className="rounded border border-slate-600 p-4">
-        <p>{actions[confirm]}?</p>{confirm === "DELIVERED" && <p>Подтвердите, что покупатель получил заказ.</p>}
+        <p>{actionLabel(confirm, order.pickupPoint)}?</p>{confirm === "DELIVERED" && <p>Подтвердите, что покупатель получил заказ.</p>}
+        {confirm === "READY_FOR_PICKUP" && <p>Покупатель получит уведомление с адресом и часами выдачи.</p>}
         {confirm === "CANCELLED" && <p>Заказ будет отменён, его резервы освобождены.</p>}
         <button className="min-h-11 px-4 underline" disabled={!!pending} onClick={() => void transition(confirm)}>Подтвердить действие</button>
         <button className="min-h-11 px-4 underline" onClick={() => setConfirm("")}>Не менять статус</button></section>}
