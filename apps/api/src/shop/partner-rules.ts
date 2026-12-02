@@ -106,7 +106,7 @@ export class PartnerRulesService {
 
 type OfferItem = {
   variantId: string; productId: string; priceMinor: number; quantity: number; legacyCommissionMinor: number;
-  acceptedOffer: string | null;
+  acceptedOffer: string | null; roleVersion?: number | undefined;
 };
 
 function digest(value: unknown): string {
@@ -122,9 +122,10 @@ export async function cartOffer(db: PoolClient, currency: string, touchId: strin
       ? rule ? referralRewardUnit(rule, item.priceMinor) : item.legacyCommissionMinor
       : 0;
     const token = digest([currency, touchId, item.variantId, item.priceMinor, rule?.kind, unitRewardMinor,
-      rule?.kind === "PERCENT" ? rule.basisPoints : null, snapshot?.source]);
+      rule?.kind === "PERCENT" ? rule.basisPoints : null, snapshot?.source,
+      ...(item.roleVersion === undefined ? [] : [item.roleVersion])]);
     return { variantId: item.variantId, quantity: item.quantity, token, snapshot, unitRewardMinor,
-      changed: item.acceptedOffer === null ? snapshot !== null : item.acceptedOffer !== token };
+      changed: item.acceptedOffer === null ? snapshot !== null || item.roleVersion !== undefined : item.acceptedOffer !== token };
   }).sort((a, b) => a.variantId.localeCompare(b.variantId));
   return { lines, holdDays: rules?.shop?.hold_days ?? null,
     token: digest(lines.map(line => [line.token, line.quantity])),

@@ -24,6 +24,8 @@ export const ownerReportSchema = z.object({ from: z.string(), to: z.string(), ti
   overdueConfigured: z.boolean(), cohort: results, obligations: ownerObligationsSchema,
   deliveries: z.object({ orders: count, units: count }),
   cash: z.object({ receiptsMinor: money, refundsMinor: money, correctionsMinor: money, netMinor: money }),
+  settlements: z.object({ payableToPartnersMinor: money, receivableFromPartnersMinor: money,
+    confirmedToPartnersMinor: money, confirmedFromPartnersMinor: money }),
   skus: z.array(z.object({ variantId: z.string(), productId: z.string(), sku: z.string(), title: z.string(),
     onHand: count.nullable(), reserved: count, sellable: count.nullable(), retainedUnits: count,
     retainedDMinor: money, returnedUnits: count, cancelledUnits: count, contribution: ownerContributionSchema })),

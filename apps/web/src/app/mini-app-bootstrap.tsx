@@ -126,7 +126,8 @@ export function MiniAppBootstrap({ screen = "shop", orderId, returnId, payoutId,
     ? <PartnerPayoutsScreen csrfToken={state.auth.csrfToken} blocked={state.auth.partner.status === "BLOCKED"} termsReacceptRequired={state.auth.partnerTermsReacceptRequired ?? false} />
     : <main className="app-shell min-h-dvh bg-canvas text-ink"><p role="alert">Запрашивать выплаты могут только партнёры.</p><a href="/shop">В каталог</a></main>;
   if (state.auth && screen === "adminOrders") return state.auth.isAdmin
-    ? <AdminOrdersScreen key={orderId ?? "list"} csrfToken={state.auth.csrfToken} orderId={orderId} />
+    ? <AdminOrdersScreen key={orderId ?? "list"} csrfToken={state.auth.csrfToken} orderId={orderId}
+      canConfigurePartnerRules={state.auth.canConfigurePartnerRules} />
     : <main className="app-shell min-h-dvh bg-canvas text-ink"><p role="alert">Заказы в этом разделе доступны только администратору.</p><a href="/shop">В каталог</a></main>;
   if (state.auth && screen === "adminReturns") return state.auth.isAdmin
     ? <AdminReturnsScreen key={returnId ?? "list"} csrfToken={state.auth.csrfToken} returnId={returnId} />

@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { reconcileOverpayment } from "../finance/coverage.js";
-import type { Pool } from "pg";
+import { reconcilePartnerSettlement } from "../finance/partner-settlement.js";
+import type { Pool, PoolClient } from "pg";
 import { adminReturnCreateRequestSchema, adminReturnInspectionSchema,
   type AdminReturnInspection, type AdminReturnCreateRequest, type AdminReturnListQuery, type ReturnStatus } from "@watch/contracts";
 import { CommissionError, reverseCommission } from "../finance/commissions.js";
 import { NativeInventoryError, NativeInventoryService, usesNativeInventory } from "../inventory/native.js";
 import { releaseUnaffectedCommissions } from "../orders/completion.js";
 import { lockShopSettings, shopCurrency } from "../shop/settings.js";
+import { partnerOwnsRole, readOrderRoles } from "../shop/fulfillment-roles.js";
 
 export class ReturnError extends Error {
   constructor(readonly code: "NOT_FOUND" | "VALIDATION_ERROR" | "RETURN_NOT_ALLOWED"
@@ -24,6 +26,13 @@ interface ItemRow {
 
 export class AdminReturnService {
   constructor(private readonly pool: Pool, private readonly configurableShop = false) {}
+
+  private async authorizeReceiver(client: PoolClient, orderId: string, actor: string, asPartner: boolean) {
+    const roles = await readOrderRoles(client, orderId);
+    if (asPartner && !await partnerOwnsRole(client, actor, roles?.returnReceiverPartnerId)) throw new ReturnError("NOT_FOUND");
+    if (!asPartner && roles?.returnReceiverPartnerId) throw new ReturnError("RETURN_NOT_ALLOWED");
+    return roles;
+  }
 
   private project(row: ReturnRow & { public_number: string; item_count: number }) {
     return {
@@ -61,9 +70,11 @@ export class AdminReturnService {
         COALESCE((SELECT sum(m.saleable_quantity)::int FROM inventory_movements m WHERE m.return_item_id=ri.id),0) AS saleable_quantity
        FROM return_items ri JOIN order_items oi ON oi.id=ri.order_item_id AND oi.order_id=ri.order_id
        WHERE ri.return_id=$1 ORDER BY ri.id`, [id])).rows;
+    const roles = await readOrderRoles(this.pool, row.order_id);
     return {
       id: row.id, orderId: row.order_id, orderPublicNumber: row.public_number, status: row.status,
       reason: row.reason, note: row.note, createdByAdminUserId: row.created_by_admin_user_id, currency: row.currency,
+      ...(roles?.returnReceiverPartnerId ? { managedByPartner: true as const } : {}),
       economicRegime: items.some(item => item.economic_regime === "DROPSHIP_MARKUP") ? "DROPSHIP_MARKUP" : "LEGACY_FIXED",
       items: items.map((item) => ({
         id: item.id, orderItemId: item.order_item_id, variantId: item.variant_id, sku: item.sku_snapshot,
@@ -78,7 +89,7 @@ export class AdminReturnService {
     };
   }
 
-  async create(actorUserId: string, input: AdminReturnCreateRequest, requestId?: string, idempotencyKey?: string) {
+  async create(actorUserId: string, input: AdminReturnCreateRequest, requestId?: string, idempotencyKey?: string, asPartner = false) {
     const parsed = adminReturnCreateRequestSchema.safeParse(input);
     if (!parsed.success || idempotencyKey !== undefined && (!idempotencyKey.trim() || idempotencyKey.length > 100))
       throw new ReturnError("VALIDATION_ERROR");
@@ -90,6 +101,7 @@ export class AdminReturnService {
     try {
       await client.query("BEGIN");
       await lockShopSettings(client);
+      await this.authorizeReceiver(client, input.orderId, actorUserId, asPartner);
       if (idempotencyKey) {
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`return-create:${actorUserId}:${idempotencyKey}`]);
         const previous = (await client.query("SELECT id,create_fingerprint FROM returns WHERE created_by_admin_user_id=$1 AND create_idempotency_key=$2", [actorUserId, idempotencyKey])).rows[0];
@@ -145,7 +157,7 @@ export class AdminReturnService {
     return await this.detail(returnId);
   }
 
-  async complete(id: string, actorUserId: string, requestId?: string, note?: string) {
+  async complete(id: string, actorUserId: string, requestId?: string, note?: string, asPartner = false) {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -154,6 +166,7 @@ export class AdminReturnService {
       const identity = (await client.query<{ order_id: string; partner_id_snapshot: string | null }>(
         `SELECT r.order_id,o.partner_id_snapshot FROM returns r JOIN orders o ON o.id=r.order_id WHERE r.id=$1`, [id])).rows[0];
       if (!identity) throw new ReturnError("NOT_FOUND");
+      const roles = await this.authorizeReceiver(client, identity.order_id, actorUserId, asPartner);
       if (identity.partner_id_snapshot) await client.query("SELECT id FROM partners WHERE id=$1 FOR UPDATE", [identity.partner_id_snapshot]);
       const order = (await client.query<{ status: string; commission_eligible_snapshot: boolean }>(
         "SELECT status,commission_eligible_snapshot FROM orders WHERE id=$1 FOR UPDATE", [identity.order_id])).rows[0]!;
@@ -193,6 +206,8 @@ export class AdminReturnService {
             VALUES($1,$2,$3,'RETURN_REFUND',$4,$5,$6,'Completed return',$7)`,
           [randomUUID(), identity.order_id, `return:${id}:refund`, amount, id, actorUserId, now]);
           await reconcileOverpayment(client, identity.order_id, actorUserId, now);
+          if (roles?.stockOwnerPartnerId)
+            await reconcilePartnerSettlement(client, identity.order_id, actorUserId, { kind: "RETURN", id });
         }
         await client.query(`INSERT INTO events (id,type,aggregate_type,aggregate_id,dedupe_key,payload,created_at)
           VALUES ($1,'RETURN_COMPLETED','Return',$2,$3,$4,$5)`, [randomUUID(), id, `return:${id}:completed`,
@@ -218,6 +233,7 @@ export class AdminReturnService {
       const identity = (await client.query(`SELECT r.order_id,o.partner_id_snapshot FROM returns r
         JOIN orders o ON o.id=r.order_id WHERE r.id=$1`, [id])).rows[0];
       if (!identity) throw new ReturnError("NOT_FOUND");
+      await this.authorizeReceiver(client, identity.order_id, actorUserId, false);
       if (identity.partner_id_snapshot) await client.query("SELECT id FROM partners WHERE id=$1 FOR UPDATE", [identity.partner_id_snapshot]);
       await client.query("SELECT id FROM orders WHERE id=$1 FOR UPDATE", [identity.order_id]);
       await client.query("SELECT id FROM order_items WHERE order_id=$1 ORDER BY id FOR UPDATE", [identity.order_id]);
@@ -250,7 +266,7 @@ export class AdminReturnService {
     return this.reject(id, actorUserId, requestId);
   }
 
-  async inspect(id: string, actorUserId: string, input: AdminReturnInspection, requestId?: string) {
+  async inspect(id: string, actorUserId: string, input: AdminReturnInspection, requestId?: string, asPartner = false) {
     const parsed = adminReturnInspectionSchema.safeParse(input);
     if (!parsed.success) throw new ReturnError("VALIDATION_ERROR");
     const data = parsed.data;
@@ -263,6 +279,7 @@ export class AdminReturnService {
       const identity = (await client.query(`SELECT r.order_id,o.partner_id_snapshot,o.economic_regime,o.currency,to_jsonb(o)->>'inventory_mode' AS inventory_mode FROM returns r
         JOIN orders o ON o.id=r.order_id WHERE r.id=$1`, [id])).rows[0];
       if (!identity) throw new ReturnError("NOT_FOUND");
+      await this.authorizeReceiver(client, identity.order_id, actorUserId, asPartner);
       if (!usesNativeInventory(identity)) throw new ReturnError("RETURN_NOT_ALLOWED");
       const restoreValuation = !this.configurableShop || identity.currency === await shopCurrency(client, identity.currency);
       if (identity.partner_id_snapshot) await client.query("SELECT id FROM partners WHERE id=$1 FOR UPDATE", [identity.partner_id_snapshot]);

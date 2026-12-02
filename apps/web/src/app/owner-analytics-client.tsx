@@ -130,9 +130,19 @@ export function OwnerAnalyticsScreen({ dashboard=false, canConfigure, shop }: {
       <section aria-label="Обязательства партнёрам" className="space-y-3"><h2 className="text-xl">Расчёты с партнёрами · все даты</h2><p>{settlement(report.obligations)}</p>
         <p>Текущие балансы существующего журнала, включая исторические начисления. Долг считается по каждому партнёру и не скрывается доходами других. Выплачено — подтверждённые переводы за всё время; позднее сторно не переписывает их.</p>
       </section>
+      {report.settlements && <section className="space-y-3" aria-label="Расчёты за товар партнёров">
+        <h2 className="text-xl">Расчёты за товар партнёров</h2>
+        <p>Долг на конец выбранного периода. Переводы за выбранный период.</p>
+        <dl className="grid gap-2 sm:grid-cols-2">
+          <div><dt>Магазин должен за товар</dt><dd>{fmt(report.settlements.payableToPartnersMinor)}</dd></div>
+          <div><dt>Партнёры должны за товар</dt><dd>{fmt(report.settlements.receivableFromPartnersMinor)}</dd></div>
+          <div><dt>Переведено партнёрам</dt><dd>{fmt(report.settlements.confirmedToPartnersMinor)}</dd></div>
+          <div><dt>Получено от партнёров</dt><dd>{fmt(report.settlements.confirmedFromPartnersMinor)}</dd></div>
+        </dl>
+      </section>}
       <section className="space-y-3" aria-label="Потоки за период"><h2 className="text-xl">Отдельные потоки за выбранный период</h2>
         <p>Фактические доставки по delivered_at: {report.deliveries.orders} заказов / {report.deliveries.units} единиц до последующих возвратов.</p>
-        <p>Денежные операции по фактической дате: получено {fmt(report.cash.receiptsMinor)}, возвращено {fmt(report.cash.refundsMinor)}, корректировки {fmt(report.cash.correctionsMinor)}, нетто {fmt(report.cash.netMinor)}.</p>
+        <p>Касса магазина за период — получено {fmt(report.cash.receiptsMinor)}, возвращено {fmt(report.cash.refundsMinor)}, корректировки {fmt(report.cash.correctionsMinor)}, нетто {fmt(report.cash.netMinor)}.</p>
         <p>Эти потоки могут относиться к заказам других периодов; они не входят в формулу вклада выбранной когорты.</p>
       </section>
       <p>Проведите по таблице в сторону, чтобы увидеть остальные столбцы.</p>

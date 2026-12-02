@@ -28,6 +28,9 @@ import { createConfiguredInventoryOrchestrator } from "./inventory/runtime.js";
 import { verifyInstalledRelease } from "./operations/readiness.js";
 import { ShopSettingsService } from "./shop/settings.js";
 import { PartnerRulesService } from "./shop/partner-rules.js";
+import { FulfillmentRolesService } from "./shop/fulfillment-roles.js";
+import { PartnerFulfillmentService } from "./orders/partner-fulfillment.js";
+import { PartnerSettlementService } from "./finance/partner-settlement.js";
 
 config({ path: fileURLToPath(new URL("../../../.env", import.meta.url)), quiet: true });
 
@@ -57,6 +60,9 @@ const checkReadiness = async () => {
 const app = createApp({
   shopSettings: new ShopSettingsService(pool, runtimeConfig.PLATFORM_CURRENCY, runtimeConfig.BUSINESS_TIMEZONE),
   partnerRules: new PartnerRulesService(pool, runtimeConfig.PLATFORM_CURRENCY, runtimeConfig.ORDER_HOLD_DAYS, runtimeConfig.MIN_PAYOUT_MINOR),
+  fulfillmentRoles: new FulfillmentRolesService(pool),
+  partnerFulfillment: new PartnerFulfillmentService(pool, runtimeConfig.ORDER_OVERDUE_SECONDS),
+  partnerSettlement: new PartnerSettlementService(pool),
   ownerCatalog: new OwnerCatalogService(pool, runtimeConfig.PLATFORM_CURRENCY, objectStorage, fileURLToPath(new URL("../fixtures/demo-catalog/", import.meta.url)), true),
   nativeCommerce: true,
   supportContact: runtimeConfig.SUPPORT_CONTACT,

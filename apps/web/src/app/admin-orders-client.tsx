@@ -1,10 +1,11 @@
 "use client";
 
-import type { PartnerRuleSnapshot } from "@watch/contracts";
+import type { OrderRoleSnapshot, PartnerRuleSnapshot } from "@watch/contracts";
 import { partnerRuleLabel } from "./partner-rule-label";
 
 import Link from "next/link";
 import { OrderFinance } from "./order-finance-client";
+import { OrderPartnerSettlement } from "./order-partner-settlement";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import type { PickupPoint } from "@watch/contracts";
@@ -21,6 +22,8 @@ type Order = { id: string; publicNumber: string; status: string; totalMinor: num
   salesChannel?: "DIRECT" | "REFERRAL" | "PARTNER";
   economicRegime?: string; nativeInventory?: boolean;
   pickupPoint?: PickupPoint;
+  roles?: OrderRoleSnapshot;
+  rolePartners?: { id: string; name: string }[];
   partnerIdSnapshot: string | null; attributionTouchId: string | null; commissionEligibleSnapshot: boolean; allowedTransitions: string[];
   completionEligibleAt: string | null; timeline: { status: string; at: string }[];
   fulfillment?: { recipientName: string | null; phone: string | null; address: string | null; comment: string | null; redactedAt: string | null } | null;
@@ -35,13 +38,16 @@ type Page = { items: Order[]; total: number; page: number; limit: number };
 const money = (value: number, currency: string) => new Intl.NumberFormat("ru-BY", { style: "currency", currency }).format(value / 100);
 const date = (value: string) => new Date(value).toLocaleString("ru-BY");
 
-export function AdminOrdersScreen({ csrfToken, orderId }: { csrfToken: string; orderId?: string }) {
+export function AdminOrdersScreen({ csrfToken, orderId, canConfigurePartnerRules }: {
+  csrfToken: string; orderId?: string; canConfigurePartnerRules?: boolean | undefined;
+}) {
   const router = useRouter();
   const token = useRef(csrfToken);
   const sequence = useRef(0);
   const busy = useRef(false);
   const [result, setResult] = useState<Page | null>(null);
   const [order, setOrder] = useState<Order | null>(null);
+  const [factsRevision, setFactsRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [blocked, setBlocked] = useState(false);
@@ -153,6 +159,7 @@ export function AdminOrdersScreen({ csrfToken, orderId }: { csrfToken: string; o
     } finally { busy.current = false; setPending(""); }
   };
   const turnPage = (page: number) => { const next = new URLSearchParams(query); next.set("page", String(page)); setQuery(next.toString()); };
+  const party = (id: string | null) => id ? order?.rolePartners?.find(partner => partner.id === id)?.name || "Партнёр" : "Магазин";
   return <main className="min-h-screen bg-slate-950 px-5 py-8 text-slate-100"><div className="mx-auto max-w-4xl space-y-5">
     <Link className="inline-flex min-h-11 items-center underline" href={orderId ? "/admin/orders" : "/shop"}>← {orderId ? "Все заказы" : "Каталог"}</Link>
     <h1 className="text-2xl font-semibold">{orderId ? "Заказ" : "Управление заказами"}</h1>
@@ -184,11 +191,24 @@ export function AdminOrdersScreen({ csrfToken, orderId }: { csrfToken: string; o
       {order.pickupPoint && <section className="app-panel" aria-label="Самовывоз">
         <h2 className="font-semibold">{order.pickupPoint.name}</h2><p>{order.pickupPoint.address}</p><p>{order.pickupPoint.hours}</p>
       </section>}
-      {["SHIPPED", "DELIVERED", "COMPLETED"].includes(order.status) && orderId &&
+      {order.roles && <section className="app-panel space-y-2" aria-label="Роли в заказе">
+        <h2 className="font-semibold">Роли в заказе</h2>
+        <dl className="grid gap-2 sm:grid-cols-2">
+          {[
+            ["Привёл покупателя", order.roles.introducedByPartnerId],
+            ["Владеет товаром", order.roles.stockOwnerPartnerId],
+            ["Передаёт товар", order.roles.fulfillerPartnerId],
+            ["Получает оплату", order.roles.paymentRecipientPartnerId],
+            ["Принимает возврат", order.roles.returnReceiverPartnerId],
+          ].map(([label, id]) => <div key={label}><dt className="text-sm text-muted">{label}</dt><dd>{party(id ?? null)}</dd></div>)}
+        </dl>
+      </section>}
+      {["SHIPPED", "DELIVERED", "COMPLETED"].includes(order.status) && orderId && !order.roles?.returnReceiverPartnerId &&
         <p><Link className="inline-flex min-h-11 items-center underline" href={`/admin/returns?order=${orderId}`}>Оформить возврат</Link>
           {order.status === "SHIPPED" && " · В том числе отказ от получения или недоставка"}</p>}
-      <section><h2 className="font-semibold">Получатель</h2>{order.fulfillment && !order.fulfillment.redactedAt ? <>
+      {!order.roles?.fulfillerPartnerId && <section><h2 className="font-semibold">Получатель</h2>{order.fulfillment && !order.fulfillment.redactedAt ? <>
         <p>{order.fulfillment.recipientName}</p><p>{order.fulfillment.phone}</p><p>{order.fulfillment.address}</p><p>{order.fulfillment.comment}</p></> : <p>Контактные данные не сохранены или удалены.</p>}</section>
+      }
       <section><h2 className="font-semibold">Товары</h2>{order.items?.map((item) => <article key={item.id} className="my-3 rounded bg-slate-900 p-4">
         <h3>{item.title} · {item.sku}</h3><p>{item.quantity} шт. × {money(item.unitPriceMinor, order.currency)} = {money(item.lineTotalMinor, order.currency)}</p>
         <p>{JSON.stringify(item.attributes)}</p>{(!order.pickupPoint || order.salesChannel !== "DIRECT") &&
@@ -216,7 +236,11 @@ export function AdminOrdersScreen({ csrfToken, orderId }: { csrfToken: string; o
           <button className="min-h-11 rounded bg-primary text-on-primary px-4" disabled={!!pending || loading || !attested || !reason.trim()}>Сохранить сверку</button>
           <button type="button" className="min-h-11 px-4 underline" disabled={!!pending} onClick={() => { setReconcile(null); setAttested(false); }}>Закрыть форму сверки</button>
         </form>}</div>)}</section>
-      {(order.nativeInventory || order.economicRegime === "DROPSHIP_MARKUP") && <OrderFinance orderId={order.id} request={request} />}
+      {(order.nativeInventory || order.economicRegime === "DROPSHIP_MARKUP") && <OrderFinance orderId={order.id} request={request}
+        roles={order.roles} partnerName={party(order.roles?.stockOwnerPartnerId ?? null)}
+        onRecorded={() => setFactsRevision(revision => revision + 1)} />}
+      {order.roles?.stockOwnerPartnerId && canConfigurePartnerRules && <OrderPartnerSettlement orderId={order.id}
+        request={request} partnerName={party(order.roles.stockOwnerPartnerId)} refreshKey={factsRevision} />}
       <section><h2 className="font-semibold">История статусов</h2><ol>{order.timeline.map((item) => <li key={item.status}>{statusLabel(item.status, order.pickupPoint)} · {date(item.at)}</li>)}</ol>
         {order.completionEligibleAt && <p>Автоматическое завершение возможно не раньше {date(order.completionEligibleAt)}.</p>}</section>
       <section className="flex flex-wrap gap-3">{order.allowedTransitions.map((target) => <button key={target} className="min-h-11 rounded bg-primary text-on-primary px-4"

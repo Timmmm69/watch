@@ -10,6 +10,7 @@ type ReturnItem = { id: string; orderItemId: string; variantId: string; sku: str
   physicalAcceptanceAllowed?: boolean; inspectedQuantity?: number; saleableQuantity?: number };
 type ReturnDetail = { id: string; orderId: string; orderPublicNumber: string; status: string; reason: string; note: string | null;
   economicRegime?: string;
+  managedByPartner?: boolean;
   createdByAdminUserId: string; currency: string; items: ReturnItem[]; reversalPreviewMinor: number; createdAt: string; updatedAt: string };
 type ReturnSummary = { id: string; orderId: string; orderPublicNumber: string; status: string; reason: string; note: string | null;
   itemCount: number; createdAt: string; updatedAt: string };
@@ -228,7 +229,8 @@ export function AdminReturnsScreen({ csrfToken, returnId }: { csrfToken: string;
         ? detail.status === "COMPLETED" ? "Сторнированная наценка" : "Предполагаемое сторно наценки"
         : detail.status === "COMPLETED" ? "Возвращённая комиссия" : "Ожидаемое уменьшение комиссии"}: {money(detail.reversalPreviewMinor, detail.currency)}{detail.status === "REQUESTED" && " — применится при завершении возврата."}</p>
       <p>Завершение возврата не увеличивает остаток. Получение товара и его состояние нужно подтвердить отдельно.</p>
-      {detail.status === "REQUESTED" && <section className="flex flex-wrap gap-3">
+      {detail.managedByPartner && <p>Возврат принимает партнёр. Ход возврата виден на этой странице.</p>}
+      {!detail.managedByPartner && detail.status === "REQUESTED" && <section className="flex flex-wrap gap-3">
         <button className="min-h-11 rounded bg-primary text-on-primary px-4" disabled={!!pending || loading} onClick={() => { setConfirm(false); setConfirmComplete(true); }}>{pending === "complete" ? "Сохранение…" : "Завершить возврат"}</button>
         <button className="min-h-11 rounded bg-rose-600 px-4" disabled={!!pending || loading} onClick={() => { setConfirmComplete(false); setConfirm(true); }}>{pending === "cancel" ? "Сохранение…" : "Отклонить возврат"}</button></section>}
       {confirmComplete && detail.status === "REQUESTED" && <section aria-label="Подтверждение завершения возврата" className="rounded border border-slate-600 p-4">
@@ -240,7 +242,7 @@ export function AdminReturnsScreen({ csrfToken, returnId }: { csrfToken: string;
         <p>Отклонить возврат? Блокировка затронутых позиций снимется; первоначальный срок удержания не меняется.</p>
         <button className="min-h-11 px-4 underline" disabled={!!pending} onClick={() => void cancelReturn()}>Отклонить возврат</button>
         <button className="min-h-11 px-4 underline" onClick={() => setConfirm(false)}>Не отклонять</button></section>}
-      {detail.status === "COMPLETED" && detail.items.some(item => item.physicalAcceptanceAllowed) &&
+      {!detail.managedByPartner && detail.status === "COMPLETED" && detail.items.some(item => item.physicalAcceptanceAllowed) &&
         <section className="rounded border border-slate-600 p-4"><h2 className="text-xl font-semibold">Физический приём возврата</h2>
           <p>В продажу поступят только полученные и проверенные товары, пригодные к продаже. Остальные учитываются как потеря.</p>
           <form aria-label="Физический приём возврата" onSubmit={acceptPhysical} className="mt-3 space-y-4">
