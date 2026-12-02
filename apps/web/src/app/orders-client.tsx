@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import type { PickupPoint } from "@watch/contracts";
+import type { PartnerRuleSnapshot, PickupPoint } from "@watch/contracts";
 import { orderStatuses as statuses, orderStatusLabel } from "./order-status";
 import { ShopContact } from "./shop-contact";
+import { partnerRuleLabel } from "./partner-rule-label";
 
 interface OrderSummary {
   id: string; publicNumber: string; status: string; totalMinor: number; currency: string;
@@ -15,7 +16,8 @@ interface OrderDetail extends OrderSummary {
   economicRegime?: "LEGACY_FIXED" | "DROPSHIP_MARKUP";
   timeline: { status: string; at: string }[];
   items: { id: string; title: string; sku: string; attributes: Record<string, unknown>; quantity: number;
-    unitPriceMinor: number; lineTotalMinor: number; partnerCommissionUnitSnapshotMinor?: number; dropshipUnitPriceMinor?: number | null }[];
+    unitPriceMinor: number; lineTotalMinor: number; partnerCommissionUnitSnapshotMinor?: number; dropshipUnitPriceMinor?: number | null;
+    partnerRuleSnapshot?: PartnerRuleSnapshot }[];
   fulfillment?: { recipientName: string | null; phone: string | null; address: string | null;
     comment: string | null; redactedAt: string | null } | null;
   supportContact: string;
@@ -80,6 +82,9 @@ export function OrdersScreen({ partner = false, blocked = false, publicNumber }:
         <p>{item.title} · {item.sku}</p><p>{Object.entries(item.attributes).map(([key, value]) => `${key}: ${String(value)}`).join(", ")}</p>
         <p>{item.quantity} шт. × {money(item.unitPriceMinor, detail.currency)} = {money(item.lineTotalMinor, detail.currency)}</p>
         {partner && <p>{detail.economicRegime === "DROPSHIP_MARKUP" ? "Ожидаемый заработок" : "Комиссия при оформлении"} за единицу: {money(item.partnerCommissionUnitSnapshotMinor ?? 0, detail.currency)}</p>}
+        {partner && item.partnerRuleSnapshot && <p className="text-sm text-muted">
+          {partnerRuleLabel(item.partnerRuleSnapshot.rule, detail.currency)} · версия {item.partnerRuleSnapshot.version}
+        </p>}
         {partner && item.dropshipUnitPriceMinor != null && <p>Ваша цена при оформлении: {money(item.dropshipUnitPriceMinor, detail.currency)} · Цена покупателя при оформлении: {money(item.unitPriceMinor, detail.currency)}</p>}
       </li>)}</ul><p className="mt-5 text-xl">Итого: {money(detail.totalMinor, detail.currency)}</p>
       {partner && <><p>{detail.economicRegime === "DROPSHIP_MARKUP" ? "Вознаграждение при оформлении" : "Комиссия при оформлении"}: {detail.commissionEligibleSnapshot ? "предусмотрена" : "не предусмотрена"}</p><p>{detail.economicRegime === "DROPSHIP_MARKUP" ? "Ожидаемый заработок при оформлении" : "Комиссия при оформлении за заказ"}: {money(detail.items.reduce((sum, item) => sum + (item.partnerCommissionUnitSnapshotMinor ?? 0) * item.quantity, 0), detail.currency)}</p><Link className="inline-flex min-h-11 items-center underline" href="/partner/earnings">Состояние начислений и возвратов</Link><p className="text-sm text-muted">Расчёт при оформлении не учитывает последующие отмены, возвраты и выплаты. Текущее состояние смотрите в начислениях.</p></>}

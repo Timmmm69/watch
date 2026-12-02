@@ -1,6 +1,8 @@
 import { ownerCreateSchema, ownerEditSchema, ownerStockSchema, ownerStatusSchema } from "@watch/contracts";
-import { shopPreviewInputSchema, shopSettingsInputSchema } from "@watch/contracts";
+import { partnerProductRuleInputSchema, partnerRulePreviewInputSchema, partnerShopRulesInputSchema,
+  previewPartnerReward, shopPreviewInputSchema, shopSettingsInputSchema } from "@watch/contracts";
 import { ShopSettingsConflict, type ShopSettingsService } from "./shop/settings.js";
+import { PartnerRulesError, type PartnerRulesService } from "./shop/partner-rules.js";
 import type { OwnerCatalogService } from "./catalog/owner.js";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { installSecurityRateLimits } from "./security/rate-limits.js";
@@ -76,6 +78,7 @@ export type InventoryApi = Pick<InventoryService, "listItems" | "listSyncRuns">;
 
 export interface AppDependencies {
   shopSettings?: ShopSettingsService;
+  partnerRules?: PartnerRulesService;
   ownerCatalog?: OwnerCatalogService;
   money?: Pick<OrderMoneyService, "detail" | "record">;
   adminPartners?: Pick<AdminPartnerService, "list" | "detail" | "setStatus">;
@@ -102,7 +105,7 @@ export interface AppDependencies {
   catalog?: { service: CatalogApi };
   inventory?: { service: InventoryApi; orchestrator?: Pick<InventorySyncOrchestrator, "run"> };
   assets?: { service: AssetService };
-  cart?: Pick<CartService, "read" | "put" | "remove" | "clear" | "chooseContext">;
+  cart?: Pick<CartService, "read" | "put" | "remove" | "clear" | "chooseContext"> & Partial<Pick<CartService, "confirmOffer">>;
   checkout?: Pick<CheckoutService | DropshipCheckoutService, "checkout">;
   buyerCheckout?: Pick<CheckoutService, "checkout">;
   partnerCheckout?: Pick<DropshipCheckoutService, "checkout">;
@@ -111,11 +114,11 @@ export interface AppDependencies {
   orderViews?: Pick<OrderViewService, "listBuyerOrders" | "getBuyerOrder" | "listPartnerOrders" | "getPartnerOrder">;
   earnings?: Pick<PartnerEarningsService, "list">;
   payouts?: Pick<PayoutService, "request" | "requestSettlement"> & Partial<Pick<PayoutService,
-    "listOwn" | "listAdmin" | "detail" | "transition" | "configuration">>;
+    "listOwn" | "listAdmin" | "detail" | "transition" | "configuration" | "currentConfiguration">>;
   webhook?: { secret: string; inbox: Pick<TelegramInbox, "insert"> };
 }
 
-export function createApp({ shopSettings, ownerCatalog, checkReadiness, logger = true, nativeCommerce = false, supportContact = "", trustedProxyIp, auth, legal, partner, referral, catalog, inventory, assets, cart, checkout, buyerCheckout, partnerCheckout, orders, returns, orderViews, earnings, payouts, webhook, analytics, adminPartners, money }: AppDependencies) {
+export function createApp({ shopSettings, partnerRules, ownerCatalog, checkReadiness, logger = true, nativeCommerce = false, supportContact = "", trustedProxyIp, auth, legal, partner, referral, catalog, inventory, assets, cart, checkout, buyerCheckout, partnerCheckout, orders, returns, orderViews, earnings, payouts, webhook, analytics, adminPartners, money }: AppDependencies) {
   const app = Fastify({
     logger: logger ? { redact: ["req.headers.cookie", "req.headers.authorization", "req.headers['x-csrf-token']", "req.headers['x-telegram-bot-api-secret-token']", "res.headers['set-cookie']"] } : false,
     trustProxy: trustedProxyIp ? [trustedProxyIp] : false,
@@ -198,6 +201,7 @@ export function createApp({ shopSettings, ownerCatalog, checkReadiness, logger =
     const partnerState = (userId: string) =>
       partner ? partner.loadState(userId) : Promise.resolve<PartnerState>({ partner: null, partnerTermsReacceptRequired: false });
     const partnerProgramEnabled = async () => (await shopSettings?.presentation())?.partnersEnabled !== false;
+    const payoutConfiguration = async () => await payouts?.currentConfiguration?.() ?? payouts?.configuration;
     const isOwner = (current: NonNullable<FastifyRequest["auth"]>) =>
       Boolean(shopSettings && current.user.telegramUserId === auth.ownerTelegramId && isAdmin(current, auth.adminIds()));
     if (shopSettings && auth.ownerTelegramId) {
@@ -226,6 +230,43 @@ export function createApp({ shopSettings, ownerCatalog, checkReadiness, logger =
         return { shopName: settings.shopName, catalogLabel: settings.catalogLabel, currency: settings.currency,
           timezone: settings.timezone, fulfillment, unitPriceMinor, quantity, totalMinor: unitPriceMinor * quantity };
       });
+      if (partnerRules) {
+        const settingsPath = "/api/v1/admin/partner-rules";
+        const productPath = "/api/v1/admin/products/:id/partner-rule";
+        const read = [requireSession, requireOwner];
+        const write = [...read, requireCsrf];
+        const respond = async (request: FastifyRequest, reply: FastifyReply, action: () => Promise<unknown>) => {
+          try { return await action(); }
+          catch (error) {
+            if (!(error instanceof PartnerRulesError)) throw error;
+            return reply.code(error.code === "NOT_FOUND" ? 404 : 409).send({
+              error: { code: error.code, message: error.code, details: error.details, requestId: request.id },
+            });
+          }
+        };
+        app.get(settingsPath, { preHandler: read }, () => partnerRules.shop());
+        app.put(settingsPath, { preHandler: write }, (request, reply) => {
+          const input = partnerShopRulesInputSchema.safeParse(request.body);
+          if (!input.success) return invalidSettings(request, reply);
+          return respond(request, reply, () => partnerRules.updateShop(request.auth!.user.id, input.data));
+        });
+        app.post(`${settingsPath}/preview`, { preHandler: write }, (request, reply) => {
+          const input = partnerRulePreviewInputSchema.safeParse(request.body);
+          if (!input.success) return invalidSettings(request, reply);
+          return previewPartnerReward(input.data);
+        });
+        app.get(productPath, { preHandler: read }, (request, reply) => {
+          const id = (request.params as { id: string }).id;
+          if (!validUuid(id)) return invalidSettings(request, reply);
+          return respond(request, reply, () => partnerRules.product(id.toLowerCase()));
+        });
+        app.put(productPath, { preHandler: write }, (request, reply) => {
+          const id = (request.params as { id: string }).id;
+          const input = partnerProductRuleInputSchema.safeParse(request.body);
+          if (!validUuid(id) || !input.success) return invalidSettings(request, reply);
+          return respond(request, reply, () => partnerRules.updateProduct(request.auth!.user.id, id.toLowerCase(), input.data));
+        });
+      }
     }
     if (auth.botToken) app.post("/api/v1/auth/telegram", { bodyLimit: 17_000 }, async (request, reply) => {
       const body = request.body;
@@ -248,6 +289,7 @@ export function createApp({ shopSettings, ownerCatalog, checkReadiness, logger =
           nativeCommerce,
           supportContact,
           ...(shopSettings ? { shop: await shopSettings.presentation(), isOwner: isOwner(current) } : {}),
+          ...(partnerRules && isOwner(current) ? { canConfigurePartnerRules: true } : {}),
           partnerTermsReacceptRequired: state.partnerTermsReacceptRequired,
           csrfToken: deriveCsrfToken(auth.csrfSecret, current.session.id),
           launchTarget: current.launchTarget ?? (state.partner ? "/partner" : "/shop")
@@ -280,6 +322,7 @@ export function createApp({ shopSettings, ownerCatalog, checkReadiness, logger =
         nativeCommerce,
         supportContact,
         ...(shopSettings ? { shop: await shopSettings.presentation(), isOwner: isOwner(current) } : {}),
+        ...(partnerRules && isOwner(current) ? { canConfigurePartnerRules: true } : {}),
         isAdmin: isAdmin(current, auth.adminIds()),
         partnerTermsReacceptRequired: state.partnerTermsReacceptRequired,
         csrfToken: deriveCsrfToken(auth.csrfSecret, current.session.id)
@@ -390,7 +433,7 @@ export function createApp({ shopSettings, ownerCatalog, checkReadiness, logger =
         const state = await partnerState(request.auth!.user.id);
         if (!state.partner) return reply.code(403).send({ error: { code: "PARTNER_REQUIRED", message: "Partner account required", details: {}, requestId: request.id } });
         return partnerEarningsResponseSchema.parse({ ...await earnings.list(state.partner.id, parsed.data),
-          ...(payouts?.configuration ?? {}) });
+          ...(await payoutConfiguration()) });
       });
     }
 
@@ -413,9 +456,12 @@ export function createApp({ shopSettings, ownerCatalog, checkReadiness, logger =
         const id = (request.params as { id: string }).id;
         const query = adminPartnerPageQuerySchema.safeParse(request.query ?? {});
         if (!validUuid(id) || !query.success) return fail(request, reply, new AdminPartnerError("VALIDATION_ERROR"));
-        try { return adminPartnerDetailSchema.parse({ ...await adminPartners.detail(id, query.data),
-          payoutConfigurationResolved: payouts?.configuration?.payoutConfigurationResolved ?? false,
-          minimumPayoutMinor: payouts?.configuration?.minimumPayoutMinor ?? 0 }); }
+        try {
+          const config = await payoutConfiguration();
+          return adminPartnerDetailSchema.parse({ ...await adminPartners.detail(id, query.data),
+            payoutConfigurationResolved: config?.payoutConfigurationResolved ?? false,
+            minimumPayoutMinor: config?.minimumPayoutMinor ?? 0 });
+        }
         catch (error) { return fail(request, reply, error); }
       });
       for (const [action, target] of [["block", "BLOCKED"], ["unblock", "ACTIVE"]] as const) {
@@ -701,6 +747,12 @@ export function createApp({ shopSettings, ownerCatalog, checkReadiness, logger =
       };
       app.get("/api/v1/cart", { preHandler: requireSession }, (request, reply) =>
         respond(request, reply, () => cart.read(request.auth!.user.id)));
+      if (cart.confirmOffer) app.post("/api/v1/cart/confirm-offer", { preHandler: [requireSession, requireCsrf] }, (request, reply) => {
+        const body = request.body as { token?: unknown } | undefined;
+        if (typeof body?.token !== "string" || !/^[0-9a-f]{64}$/.test(body.token))
+          return respond(request, reply, async () => { throw new CartError("VALIDATION_ERROR"); });
+        return respond(request, reply, () => cart.confirmOffer!(request.auth!.user.id, body.token as string));
+      });
       app.post("/api/v1/cart/context", { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
         const body = request.body as { channel?: unknown; touchId?: unknown; confirmReplace?: unknown } | undefined;
         const validTouch = typeof body?.touchId === "string" && validUuid(body.touchId);

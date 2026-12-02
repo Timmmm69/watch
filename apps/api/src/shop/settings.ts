@@ -26,8 +26,8 @@ export class ShopSettingsConflict extends Error {
   }
 }
 
-export async function lockShopSettings(client: PoolClient): Promise<void> {
-  await client.query(sharedProfileLock);
+export async function lockShopSettings(client: PoolClient, write = false): Promise<void> {
+  await client.query(write ? profileLock : sharedProfileLock);
 }
 
 export async function shopCurrency(db: Queryable, fallback: string): Promise<string> {
@@ -77,7 +77,7 @@ export class ShopSettingsService {
 
   async update(actor: string, input: ShopSettingsInput): Promise<ShopSettings> {
     return inventoryTransaction(this.pool, async (client) => {
-      await client.query(profileLock);
+      await lockShopSettings(client, true);
       const previous = await this.get(client);
       if (previous.version !== input.version) throw new ShopSettingsConflict("EDIT_CONFLICT", { version: previous.version });
       if (input.currency === "RUB" && input.partnersEnabled) throw new ShopSettingsConflict("RUB_PARTNERS_UNAVAILABLE");

@@ -41,6 +41,8 @@ model User {
   directExpenses OrderDirectExpense[]
   expenseReviews OrderExpenseReview[]
   shopSettingsChanges ShopSetting[]
+  partnerShopRuleChanges PartnerShopRuleRevision[]
+  partnerProductRuleChanges PartnerProductRuleRevision[]
 
   @@map("users")
 }
@@ -276,6 +278,7 @@ model Product {
   categories     ProductCategory[]
   assets         ProductAsset[]
   referralLinks  ReferralLink[]
+  partnerRuleRevisions PartnerProductRuleRevision[]
 
   @@index([supplierId, status])
   @@index([status, brand])
@@ -327,6 +330,7 @@ model CartItem {
   cartId    String         @map("cart_id") @db.Uuid
   variantId String         @map("variant_id") @db.Uuid
   quantity  Int
+  acceptedOffer String? @map("accepted_offer")
   createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime       @default(now()) @map("updated_at") @db.Timestamptz(6)
   cart      Cart           @relation(fields: [cartId], references: [id], onDelete: Cascade)
@@ -335,6 +339,31 @@ model CartItem {
   @@id([cartId, variantId])
   @@index([variantId])
   @@map("cart_items")
+}
+
+model PartnerShopRuleRevision {
+  version            Int      @id
+  rule               Json?    @db.JsonB
+  holdDays           Int      @map("hold_days")
+  minimumPayoutMinor Int      @map("minimum_payout_minor")
+  effectiveAt        DateTime @map("effective_at") @db.Timestamptz(6)
+  changedBy          String   @map("changed_by") @db.Uuid
+  actor              User     @relation(fields: [changedBy], references: [id], onDelete: Restrict)
+
+  @@map("partner_shop_rule_revisions")
+}
+
+model PartnerProductRuleRevision {
+  productId   String   @map("product_id") @db.Uuid
+  version     Int
+  rule        Json?    @db.JsonB
+  effectiveAt DateTime @map("effective_at") @db.Timestamptz(6)
+  changedBy   String   @map("changed_by") @db.Uuid
+  product     Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  actor       User     @relation(fields: [changedBy], references: [id], onDelete: Restrict)
+
+  @@id([productId, version])
+  @@map("partner_product_rule_revisions")
 }
 
 model ProductCategory {
@@ -591,6 +620,7 @@ model Order {
   confirmedAt               DateTime?        @map("confirmed_at") @db.Timestamptz(6)
   fulfillingAt              DateTime?        @map("fulfilling_at") @db.Timestamptz(6)
   pickupPoint               Json?            @map("pickup_point") @db.JsonB
+  partnerHoldDaysSnapshot   Int?             @map("partner_hold_days_snapshot")
   pickupReadyAt             DateTime?        @map("pickup_ready_at") @db.Timestamptz(6)
   shippedAt                 DateTime?        @map("shipped_at") @db.Timestamptz(6)
   deliveredAt               DateTime?        @map("delivered_at") @db.Timestamptz(6)
@@ -653,6 +683,7 @@ model OrderItem {
   quantity                           Int
   unitPriceMinor                     Int                   @map("unit_price_minor")
   partnerCommissionUnitSnapshotMinor Int                   @map("partner_commission_unit_snapshot_minor")
+  partnerRuleSnapshot                Json?                 @map("partner_rule_snapshot") @db.JsonB
   supplierSettlementUnitSnapshotMinor Int?                 @map("supplier_settlement_unit_snapshot_minor")
   lineTotalMinor                     Int                   @map("line_total_minor")
   economicRegime                     EconomicRegime        @default(LEGACY_FIXED) @map("economic_regime")

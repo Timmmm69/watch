@@ -5,7 +5,8 @@ import { payoutRequestSchema, payoutResponseSchema, payoutTransitionSchema, type
 import { partnerProgramMutationAllowed, partnerTermsCurrent, type PartnerStatus } from "../partner/partner.js";
 import { commissionPayable } from "./coverage.js";
 import { safeFinancialReferenceSchema } from "@watch/contracts";
-import { lockShopSettings } from "../shop/settings.js";
+import { lockShopSettings, shopCurrency } from "../shop/settings.js";
+import { readPartnerShopRevision } from "../shop/partner-rules.js";
 
 export class PayoutError extends Error {
   constructor(readonly code: string) { super(code); }
@@ -19,7 +20,7 @@ interface StoredPayout {
 
 export class PayoutService {
   constructor(private readonly pool: Pool, private readonly currency: string,
-    private readonly terms: LegalDocumentRef, private readonly minimumMinor = 5000) {}
+    private readonly terms: LegalDocumentRef, private readonly minimumMinor = 5000, private readonly configurableShop = false) {}
 
   async request(userId: string, key: unknown, input: unknown = {}) {
     return this.create(userId, null, key, input);
@@ -27,6 +28,14 @@ export class PayoutService {
 
   get configuration() {
     return { minimumPayoutMinor: this.minimumMinor, payoutConfigurationResolved: this.currency === "BYN" };
+  }
+
+  async currentConfiguration(db: Pick<Pool, "query"> = this.pool) {
+    const config = this.configuration;
+    if (!this.configurableShop || !config.payoutConfigurationResolved) return config;
+    if (await shopCurrency(db, this.currency) !== "BYN") return { ...config, payoutConfigurationResolved: false };
+    const revision = await readPartnerShopRevision(db);
+    return { ...config, minimumPayoutMinor: revision?.minimum_payout_minor ?? config.minimumPayoutMinor };
   }
 
   async listOwn(userId: string, query: PayoutListQuery) {
@@ -181,15 +190,16 @@ export class PayoutService {
       }
       const platform = (await client.query<{ platform_currency: string }>(
         "SELECT platform_currency FROM platform_settings WHERE singleton_id=1")).rows[0];
+      const { minimumPayoutMinor } = await this.currentConfiguration(client);
       if (this.currency !== "BYN" || platform?.platform_currency !== this.currency
-        || !Number.isInteger(this.minimumMinor) || this.minimumMinor < 1 || this.minimumMinor > 2147483647)
+        || !Number.isInteger(minimumPayoutMinor) || minimumPayoutMinor < 1 || minimumPayoutMinor > 2147483647)
         throw new PayoutError("PAYOUT_CONFIGURATION_MISSING");
       if ((await client.query("SELECT 1 FROM payouts WHERE partner_id=$1 AND status='REQUESTED'", [partner.id])).rowCount)
         throw new PayoutError("PAYOUT_ALREADY_PENDING");
       const amount = BigInt((await client.query<{ amount: string }>(`SELECT COALESCE(SUM(amount_minor),0)::text AS amount
         FROM ledger_entries WHERE partner_id=$1 AND bucket='AVAILABLE'`, [partner.id])).rows[0]!.amount);
       if (amount <= 0n) throw new PayoutError("PAYOUT_NOT_AVAILABLE");
-      if (amount < BigInt(this.minimumMinor)) throw new PayoutError("PAYOUT_BELOW_MINIMUM");
+      if (amount < BigInt(minimumPayoutMinor)) throw new PayoutError("PAYOUT_BELOW_MINIMUM");
       if (amount > 2147483647n) throw new PayoutError("INTERNAL_INVARIANT_VIOLATION");
       // Count committed new requests under the same Partner lock; retries never consume quota.
       const recent = (await client.query<{ count: number }>(`SELECT count(*)::int AS count FROM payouts

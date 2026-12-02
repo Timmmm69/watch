@@ -18,6 +18,7 @@ interface OrderRow {
   pickup_point?: PickupPoint | null; pickup_ready_at?: Date | null;
   delivered_at: Date | null; completed_at: Date | null; cancelled_at: Date | null; delivery_failed_at: Date | null;
   completion_eligible_at: Date | null;
+  partner_hold_days_snapshot?: number | null;
   origin: string; economic_regime: string; inventory_mode?: string | null;
 }
 const timestampColumns = {
@@ -77,8 +78,9 @@ export class AdminOrderService {
       FROM order_fulfillment_details WHERE order_id=$1`, [id])).rows[0] ?? null;
     const items = (await this.pool.query(`SELECT id,variant_id AS "variantId",sku_snapshot AS sku,title_snapshot AS title,
       attributes_snapshot AS attributes,quantity,unit_price_minor AS "unitPriceMinor",line_total_minor AS "lineTotalMinor",
-      partner_commission_unit_snapshot_minor AS "partnerCommissionUnitMinor",supplier_settlement_unit_snapshot_minor AS "supplierSettlementUnitMinor"
-      FROM order_items WHERE order_id=$1 ORDER BY id`, [id])).rows;
+      partner_commission_unit_snapshot_minor AS "partnerCommissionUnitMinor",supplier_settlement_unit_snapshot_minor AS "supplierSettlementUnitMinor",
+      to_jsonb(i)->'partner_rule_snapshot' AS "partnerRuleSnapshot"
+      FROM order_items i WHERE order_id=$1 ORDER BY id`, [id])).rows;
     const reservations = (await this.pool.query(`SELECT r.id,r.status,r.quantity,r.economic_regime,r.variant_id AS "variantId",
       r.reconciliation_method AS "reconciliationMethod",r.reconciliation_reference AS "reconciliationReference",
       r.reconciliation_source_version AS "reconciliationSourceVersion",r.reconciliation_inventory_sync_run_id AS "reconciliationInventorySyncRunId",
@@ -185,7 +187,8 @@ export class AdminOrderService {
       if (row[column] !== null || (target === "DELIVERED" && row.completion_eligible_at !== null)) throw new OrderTransitionError("INTERNAL_INVARIANT_VIOLATION");
       const updated = (await client.query<OrderRow>(`UPDATE orders SET status=$2,${column}=$3,updated_at=$3
         ${target === "DELIVERED" ? ",completion_eligible_at=$4" : ""} WHERE id=$1 RETURNING *`,
-      [id, target, now, ...(target === "DELIVERED" ? [new Date(now.getTime() + this.holdDays * 86400000)] : [])])).rows[0]!;
+      [id, target, now, ...(target === "DELIVERED"
+        ? [new Date(now.getTime() + (row.partner_hold_days_snapshot ?? this.holdDays) * 86400000)] : [])])).rows[0]!;
       if (target === "DELIVERED") await holdOrderCommissions(client,id,updated.completion_eligible_at!,now);
       if (target === "CANCELLED" && usesNativeInventory(row)) await reconcileOverpayment(client,id,actorUserId,now);
       if (target === "CANCELLED")

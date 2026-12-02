@@ -3,7 +3,8 @@ import {
   type BuyerOrderListQuery,
   type PartnerOrderListQuery,
   type OrderStatus,
-  type PickupPoint
+  type PickupPoint,
+  type PartnerRuleSnapshot
 } from "@watch/contracts";
 
 export class OrderViewError extends Error {
@@ -43,6 +44,7 @@ interface ItemRow {
   unit_price_minor: number;
   line_total_minor: number;
   partner_commission_unit_snapshot_minor: number;
+  partner_rule_snapshot: PartnerRuleSnapshot | null;
   dropship_unit_price_minor: number | null;
   remuneration_total_minor: number | null;
 }
@@ -221,6 +223,7 @@ export class OrderViewService {
         unitPriceMinor: item.unit_price_minor,
         lineTotalMinor: item.line_total_minor,
         partnerCommissionUnitSnapshotMinor: item.partner_commission_unit_snapshot_minor,
+        ...(item.partner_rule_snapshot ? { partnerRuleSnapshot: item.partner_rule_snapshot } : {}),
         dropshipUnitPriceMinor: item.dropship_unit_price_minor,
         remunerationTotalMinor: item.remuneration_total_minor
       }))
@@ -230,8 +233,9 @@ export class OrderViewService {
   private async loadItems(orderId: string): Promise<ItemRow[]> {
     return (await this.pool.query<ItemRow>(
       `SELECT id, variant_id, sku_snapshot, title_snapshot, attributes_snapshot, quantity,
-              unit_price_minor, line_total_minor, partner_commission_unit_snapshot_minor, dropship_unit_price_minor, remuneration_total_minor
-       FROM order_items WHERE order_id = $1 ORDER BY id`,
+              unit_price_minor, line_total_minor, partner_commission_unit_snapshot_minor, dropship_unit_price_minor, remuneration_total_minor,
+              to_jsonb(i)->'partner_rule_snapshot' AS partner_rule_snapshot
+       FROM order_items i WHERE order_id = $1 ORDER BY id`,
       [orderId]
     )).rows;
   }

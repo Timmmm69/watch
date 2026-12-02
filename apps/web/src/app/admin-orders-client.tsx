@@ -1,5 +1,8 @@
 "use client";
 
+import type { PartnerRuleSnapshot } from "@watch/contracts";
+import { partnerRuleLabel } from "./partner-rule-label";
+
 import Link from "next/link";
 import { OrderFinance } from "./order-finance-client";
 import { useRouter } from "next/navigation";
@@ -22,7 +25,8 @@ type Order = { id: string; publicNumber: string; status: string; totalMinor: num
   completionEligibleAt: string | null; timeline: { status: string; at: string }[];
   fulfillment?: { recipientName: string | null; phone: string | null; address: string | null; comment: string | null; redactedAt: string | null } | null;
   items?: { id: string; title: string; sku: string; quantity: number; unitPriceMinor: number; lineTotalMinor: number;
-    attributes: Record<string, unknown>; partnerCommissionUnitMinor: number; supplierSettlementUnitMinor: number | null }[];
+    attributes: Record<string, unknown>; partnerCommissionUnitMinor: number; supplierSettlementUnitMinor: number | null;
+    partnerRuleSnapshot?: PartnerRuleSnapshot | null }[];
   reservations?: { id: string; status: string; quantity: number; reconciliationMethod: string | null; reconciliationReference: string | null;
     sourceStatus: string | null; sourceVersion: string | null; lastSuccessfulSyncRunId: string | null; lastSuccessfulSyncAt: string | null;
     allowedManualTargets: ("CONSUMED" | "RELEASED")[]; reconciliationSourceVersion: string | null;
@@ -189,6 +193,8 @@ export function AdminOrdersScreen({ csrfToken, orderId }: { csrfToken: string; o
         <h3>{item.title} · {item.sku}</h3><p>{item.quantity} шт. × {money(item.unitPriceMinor, order.currency)} = {money(item.lineTotalMinor, order.currency)}</p>
         <p>{JSON.stringify(item.attributes)}</p>{(!order.pickupPoint || order.salesChannel !== "DIRECT") &&
           <p>{order.economicRegime === "DROPSHIP_MARKUP" ? "Наценка за единицу" : "Комиссия за единицу"}: {money(item.partnerCommissionUnitMinor, order.currency)}</p>}
+        {item.partnerRuleSnapshot && <p className="text-sm text-muted">{partnerRuleLabel(item.partnerRuleSnapshot.rule, order.currency)} ·
+          {item.partnerRuleSnapshot.source === "PRODUCT" ? " правило товара" : " правило магазина"}, версия {item.partnerRuleSnapshot.version}</p>}
         {item.supplierSettlementUnitMinor !== null && <p>Расчёт с поставщиком за единицу: {money(item.supplierSettlementUnitMinor, order.currency)}</p>}</article>)}</section>
       {(!order.pickupPoint || order.salesChannel !== "DIRECT") && <section><h2 className="font-semibold">Атрибуция</h2><p>Партнёр: {order.partnerIdSnapshot ?? "Органический заказ"}</p>
         <p>{order.economicRegime === "DROPSHIP_MARKUP" ? "Касание:" : "Реферальный переход:"} {order.attributionTouchId ?? (order.economicRegime === "DROPSHIP_MARKUP" ? "Нет" : "Нет реферального перехода")}</p><p>{order.economicRegime === "DROPSHIP_MARKUP" ? "Право на комиссию при создании:" : "Комиссия предусмотрена при оформлении:"} {order.commissionEligibleSnapshot ? "Да" : "Нет"}</p></section>}

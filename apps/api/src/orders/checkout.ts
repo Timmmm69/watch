@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { lockShopSettings, shopCheckoutProfile } from "../shop/settings.js";
+import { cartOffer } from "../shop/partner-rules.js";
 import type { LegalDocumentRef, LegalDocumentType } from "@watch/config";
 import { checkoutRequestSchema, MAX_CART_LINES, MAX_ORDER_TOTAL_MINOR, type CheckoutRequest, type CheckoutOrder, type PickupPoint } from "@watch/contracts";
 import { computeInventoryAvailability, DEFAULT_INVENTORY_MAX_AGE_SECONDS, type InventorySourceStatus } from "../inventory/availability.js";
@@ -41,7 +42,7 @@ function project(row: StoredOrder): CheckoutOrder {
     privacyAcknowledgedAt: row.privacy_acknowledged_at.toISOString(), createdAt: row.created_at.toISOString(),
     ...(row.pickup_point ? { pickupPoint: row.pickup_point } : {}) };
 }
-interface Line { variant_id: string; quantity: number }
+interface Line { variant_id: string; quantity: number; accepted_offer?: string | null }
 interface CommercialRow {
   id: string; product_id: string; sku: string; attributes: unknown; price_minor: number; currency: string;
   partner_commission_unit_minor: number; supplier_settlement_unit_minor: number | null; status: string;
@@ -143,7 +144,9 @@ export class CheckoutService {
       if (contextAwareNative && cart.purchase_channel === "REFERRAL" && !eligible) {
         throw new CheckoutError("CART_CHANGED", { reason: "REFERRAL_UNAVAILABLE" });
       }
-      const lines = (await client.query<Line>("SELECT variant_id, quantity FROM cart_items WHERE cart_id = $1 ORDER BY variant_id", [cart.id])).rows;
+      const quoteEnabled = this.configurableShop && contextAwareNative;
+      const lines = (await client.query<Line>(`SELECT variant_id, quantity${quoteEnabled ? ", accepted_offer" : ""}
+        FROM cart_items WHERE cart_id = $1 ORDER BY variant_id`, [cart.id])).rows;
       if (!lines.length) throw new CheckoutError("CART_EMPTY");
       if (lines.length > MAX_CART_LINES) throw new CheckoutError("CART_LINE_LIMIT_EXCEEDED");
       const ids = lines.map((line) => line.variant_id);
@@ -182,14 +185,28 @@ export class CheckoutService {
         || line.quantity !== request.items[index]!.quantity)) throw new CheckoutError("CART_CHANGED");
       const changedPrices = commercial.filter((row, index) => row.price_minor !== request.items[index]!.expectedUnitPriceMinor).map((row) => row.id);
       if (changedPrices.length) throw new CheckoutError("PRICE_CHANGED", { affectedVariantIds: changedPrices });
+      const offer = quoteEnabled ? await cartOffer(client, currency, touch?.id ?? null, commercial.map((row, index) => ({
+        variantId: row.id, productId: row.product_id, priceMinor: row.price_minor, quantity: lines[index]!.quantity,
+        legacyCommissionMinor: row.partner_commission_unit_minor, acceptedOffer: lines[index]!.accepted_offer ?? null,
+      }))) : undefined;
+      if (offer && (offer.confirmationRequired || (request.offerToken && request.offerToken !== offer.token))) {
+        throw new CheckoutError("CART_CHANGED", { reason: "OFFER_CHANGED" });
+      }
+      const quoted = new Map(offer?.lines.map(line => [line.variantId, line]));
+      const commissionUnits = commercial.map(row => quoted.get(row.id)?.unitRewardMinor
+        ?? (contextAwareNative && !eligible ? 0 : row.partner_commission_unit_minor));
+      const incompatible = commercial.filter((row, index) => quoted.get(row.id)?.snapshot
+        && row.supplier_settlement_unit_minor !== null && row.supplier_settlement_unit_minor + commissionUnits[index]! > row.price_minor);
+      if (incompatible.length) throw new CheckoutError("CART_CHANGED", { reason: "SETTLEMENT_EXCEEDS_PRICE",
+        affectedVariantIds: incompatible.map(row => row.id) });
+      const holdDays = offer?.holdDays ?? null;
       let total = 0n;
       let commissionGross = 0n;
       let settlementGross = 0n;
       const totals = commercial.map((row, index) => {
         const quantity = BigInt(lines[index]!.quantity);
         const lineTotal = checkedMoney(BigInt(row.price_minor) * quantity);
-        const commissionUnitSnapshot = contextAwareNative && !eligible ? 0 : row.partner_commission_unit_minor;
-        commissionGross += BigInt(commissionUnitSnapshot) * quantity;
+        commissionGross += BigInt(commissionUnits[index]!) * quantity;
         checkedMoney(commissionGross);
         if (row.supplier_settlement_unit_minor !== null) {
           settlementGross += BigInt(row.supplier_settlement_unit_minor) * quantity;
@@ -209,10 +226,11 @@ export class CheckoutService {
           const row = (await client.query<StoredOrder>(`INSERT INTO orders
             (id, public_number, buyer_user_id, supplier_id, attribution_touch_id, partner_id_snapshot, commission_eligible_snapshot,
              currency, subtotal_minor, total_minor, sales_terms_document_id, privacy_document_id, sales_terms_accepted_at,
-             privacy_acknowledged_at, idempotency_key, request_fingerprint, created_at, updated_at${native ? ", inventory_mode" : ""}${pickupPoint ? ", pickup_point" : ""})
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11,$12,$12,$13,$14,$12,$12${native ? ", 'native'" : ""}${pickupPoint ? ", $15" : ""}) RETURNING *`,
+             privacy_acknowledged_at, idempotency_key, request_fingerprint, created_at, updated_at${native ? ", inventory_mode" : ""}${pickupPoint ? ", pickup_point" : ""}${holdDays !== null ? ", partner_hold_days_snapshot" : ""})
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11,$12,$12,$13,$14,$12,$12${native ? ", 'native'" : ""}${pickupPoint ? ", $15" : ""}${holdDays !== null ? `, $${pickupPoint ? 16 : 15}` : ""}) RETURNING *`,
           [id, publicNumber, buyerId, commercial[0]!.supplier_id, touch?.id ?? null, touch?.partner_id ?? null, eligible,
-            currency, checkedMoney(total), sales.id, privacy.id, now, key, fingerprint, ...(pickupPoint ? [JSON.stringify(pickupPoint)] : [])])).rows[0]!;
+            currency, checkedMoney(total), sales.id, privacy.id, now, key, fingerprint, ...(pickupPoint ? [JSON.stringify(pickupPoint)] : []),
+            ...(holdDays !== null ? [holdDays] : [])])).rows[0]!;
           await client.query("RELEASE SAVEPOINT order_number_insert");
           return row;
         } catch (error) { await client.query("ROLLBACK TO SAVEPOINT order_number_insert"); throw error; }
@@ -220,11 +238,13 @@ export class CheckoutService {
       await client.query(`INSERT INTO order_fulfillment_details (order_id, recipient_name, phone, address, comment, created_at, updated_at)
         VALUES ($1,$2,$3,$4,$5,$6,$6)`, [id, request.recipientName, request.phone, "address" in request ? request.address : null, request.comment, now]);
       for (const [index, row] of commercial.entries()) {
+        const snapshot = quoted.get(row.id)?.snapshot;
         await client.query(`INSERT INTO order_items (id, order_id, variant_id, sku_snapshot, title_snapshot, attributes_snapshot,
-          quantity, unit_price_minor, partner_commission_unit_snapshot_minor, supplier_settlement_unit_snapshot_minor, line_total_minor${native ? ", allocated_procurement_cost_minor" : ""})
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11${native ? ",$12" : ""})`, [randomUUID(), id, row.id, row.sku, row.title, JSON.stringify(row.attributes),
-          lines[index]!.quantity, row.price_minor, contextAwareNative && !eligible ? 0 : row.partner_commission_unit_minor, row.supplier_settlement_unit_minor, totals[index], ...(native ? [allocateCost(stocks.get(row.id)!.native_free_value_minor,
-            stocks.get(row.id)!.native_on_hand - stocks.get(row.id)!.native_reserved_quantity, lines[index]!.quantity)] : [])]);
+          quantity, unit_price_minor, partner_commission_unit_snapshot_minor, supplier_settlement_unit_snapshot_minor, line_total_minor${native ? ", allocated_procurement_cost_minor" : ""}${snapshot ? ", partner_rule_snapshot" : ""})
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11${native ? ",$12" : ""}${snapshot ? ",$13" : ""})`, [randomUUID(), id, row.id, row.sku, row.title, JSON.stringify(row.attributes),
+          lines[index]!.quantity, row.price_minor, commissionUnits[index], row.supplier_settlement_unit_minor, totals[index], ...(native ? [allocateCost(stocks.get(row.id)!.native_free_value_minor,
+            stocks.get(row.id)!.native_on_hand - stocks.get(row.id)!.native_reserved_quantity, lines[index]!.quantity)] : []),
+          ...(snapshot ? [snapshot] : [])]);
         if (native) await inventoryService.reserve(client, { actorUserId: buyerId, operationKey: `order:${id}:reserve`,
           reason: "Buyer checkout", occurredAt: now }, stocks.get(row.id)!, id, lines[index]!.quantity);
         else await client.query("INSERT INTO inventory_reservations (id, order_id, variant_id, quantity, created_at) VALUES ($1,$2,$3,$4,$5)",

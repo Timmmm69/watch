@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PickupPoint, ShopPresentation } from "@watch/contracts";
-import type { ContextualCart } from "./cart-client";
+import { OfferConfirmation, type ContextualCart } from "./cart-client";
 import { orderStatuses } from "./order-status";
 
 type Document = { id: string; version: string; contentMarkdown: string };
@@ -56,6 +56,7 @@ export function CheckoutScreen({ csrfToken, shop }: { csrfToken: string; shop?: 
   const [lineErrors, setLineErrors] = useState<Record<string, string>>({});
   const [priceConfirmation, setPriceConfirmation] = useState(false);
   const [priceConfirmed, setPriceConfirmed] = useState(false);
+  const [reviewOffer, setReviewOffer] = useState(false);
   const [pending, setPending] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
   const [order, setOrder] = useState<Order | null>(null);
@@ -141,13 +142,14 @@ export function CheckoutScreen({ csrfToken, shop }: { csrfToken: string; shop?: 
       const name = Object.keys(errors).find((key) => errors[key]);
       form.current?.querySelector<HTMLElement>(`[name="${name}"]`)?.focus(); return;
     }
-    if (!cart.canCheckout || !accepted.SALES_TERMS || !accepted.PRIVACY || (priceConfirmation && !priceConfirmed)) return;
+    if (!cart.canCheckout || !accepted.SALES_TERMS || !accepted.PRIVACY || (priceConfirmation && !priceConfirmed)
+      || reviewOffer || cart.offer?.confirmationRequired || cart.purchaseContext?.available === false) return;
     const body = { items: cart.items.map((item) => ({ variantId: item.variantId.toLowerCase(), quantity: item.quantity,
       expectedUnitPriceMinor: item.priceMinor })).sort((a, b) => a.variantId.localeCompare(b.variantId)),
       recipientName: fields.recipientName.trim(), phone: fields.phone.replace(/\D/g, ""), comment: fields.comment.trim(),
       ...(pickup ? { pickupPointId: point!.id } : { address: fields.address.trim() }),
       salesTermsDocumentId: documents.SALES_TERMS.id.toLowerCase(), privacyDocumentId: documents.PRIVACY.id.toLowerCase(),
-      salesTermsAccepted: true, privacyAcknowledged: true };
+      salesTermsAccepted: true, privacyAcknowledged: true, ...(cart.offer ? { offerToken: cart.offer.token } : {}) };
     const fingerprint = JSON.stringify(body);
     if (submission.current?.fingerprint !== fingerprint) submission.current = { fingerprint, key: crypto.randomUUID() };
     busy.current = true; setPending(true); setError("");
@@ -168,12 +170,26 @@ export function CheckoutScreen({ csrfToken, shop }: { csrfToken: string; shop?: 
           setError("Ссылка партнёра больше недоступна. Вернитесь в корзину и выберите обычную покупку.");
           return;
         }
+        if (failure.code === "CART_CHANGED" && failure.details?.reason === "OFFER_CHANGED") {
+          setReviewOffer(true);
+          await loadCart();
+          setError("");
+          return;
+        }
+        if (failure.code === "CART_CHANGED" && failure.details?.reason === "SETTLEMENT_EXCEEDS_PRICE") {
+          setError("Магазин обновляет условия для товаров. Вернитесь в корзину, чтобы изменить покупку.");
+          return;
+        }
         if (failure.code === "TERMS_VERSION_CHANGED") await loadDocuments();
         if (["PRICE_CHANGED", "CART_CHANGED", "CART_EMPTY", "OUT_OF_STOCK", "INVENTORY_STALE", "INVENTORY_UNKNOWN"].includes(failure.code)) {
-          if (failure.code === "PRICE_CHANGED") { setPriceConfirmation(true); setPriceConfirmed(false); }
           setLineErrors(Object.fromEntries((failure.details?.affectedVariantIds ?? cart.items.map((item) => item.variantId))
             .map((id) => [id, failure.message])));
-          await loadCart();
+          const current = await loadCart();
+          if (failure.code === "PRICE_CHANGED") {
+            setReviewOffer(!!current.offer);
+            setPriceConfirmation(!current.offer);
+            setPriceConfirmed(false);
+          }
         }
       } catch (refreshError) {
         // Old commercial data must not be submitted after a failed conflict refresh.
@@ -205,6 +221,10 @@ export function CheckoutScreen({ csrfToken, shop }: { csrfToken: string; shop?: 
         {!cart.canCheckout && <p className="text-warning">Проверьте отмеченные товары в корзине.</p>}
         {priceConfirmation && <label className="mt-3 flex min-h-11 items-center gap-3"><input type="checkbox" checked={priceConfirmed}
           onChange={(event) => setPriceConfirmed(event.target.checked)} />Я проверил и принимаю новую сумму заказа</label>}
+        {(reviewOffer || cart.offer?.confirmationRequired) && <OfferConfirmation cart={cart} csrfToken={token.current}
+          disabled={pending || readOnly} onConfirmed={current => {
+            setCart(current); setReviewOffer(false); setLineErrors({}); setError("");
+          }} onStale={loadCart} />}
       </section>}
       <form ref={form} noValidate onSubmit={(event) => { event.preventDefault(); void submit(); }} className="space-y-5">
         {profile?.fulfillment === "BOTH" && <label className="block">
@@ -246,7 +266,7 @@ export function CheckoutScreen({ csrfToken, shop }: { csrfToken: string; shop?: 
             {type === "SALES_TERMS" ? "Принимаю текущие условия продажи" : "Ознакомлен(а) с текущей политикой конфиденциальности"}</label>
         </section>)}
         <div className="sticky bottom-0 border-t border-hairline bg-canvas py-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
-          <button type="submit" disabled={pending || readOnly || (pickup && !point) || !cart?.canCheckout || !legalReady || !accepted.SALES_TERMS || !accepted.PRIVACY || (priceConfirmation && !priceConfirmed) || (cart?.purchaseContext?.channel === "REFERRAL" && cart.purchaseContext.available === false)}
+          <button type="submit" disabled={pending || readOnly || (pickup && !point) || !cart?.canCheckout || !legalReady || !accepted.SALES_TERMS || !accepted.PRIVACY || (priceConfirmation && !priceConfirmed) || reviewOffer || cart?.offer?.confirmationRequired || cart?.purchaseContext?.available === false}
             className="app-button app-button-primary min-h-11 w-full px-4 disabled:opacity-40">{pending ? "Отправка…" : "Создать заказ"}</button>
           {pending && <span role="status" className="animate-pulse">Создаём заказ…</span>}
         </div>

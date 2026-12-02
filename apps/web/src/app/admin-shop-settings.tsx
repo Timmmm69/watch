@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { rublesToMinor, shopSettingsInputSchema, type ShopPickupPoint, type ShopSettings, type ShopSettingsInput } from "@watch/contracts";
 import { buttonClass, Field, inputClass } from "./admin-catalog-common";
+import { AdminPartnerRules } from "./admin-partner-rules";
 
 type Preview = {
   shopName: string; catalogLabel: string; currency: string; fulfillment: "DELIVERY" | "PICKUP";
@@ -12,7 +13,7 @@ type Preview = {
 const endpoint = "/api/v1/admin/shop-settings";
 const amount = (minor: number, currency: string) => new Intl.NumberFormat("ru", { style: "currency", currency }).format(minor / 100);
 
-export function AdminShopSettings({ csrfToken }: { csrfToken: string }) {
+export function AdminShopSettings({ csrfToken, canConfigurePartnerRules }: { csrfToken: string; canConfigurePartnerRules?: boolean | undefined }) {
   const [settings, setSettings] = useState<ShopSettings>();
   const [original, setOriginal] = useState<ShopSettings>();
   const [pending, setPending] = useState(false);
@@ -183,6 +184,8 @@ export function AdminShopSettings({ csrfToken }: { csrfToken: string }) {
       </p>}
       <button className={buttonClass} disabled={pending || conflicted}>Сохранить настройки</button>
     </form>}
+    {canConfigurePartnerRules && original?.partnersEnabled && original.currency === "BYN" &&
+      <AdminPartnerRules csrfToken={csrfToken} timezone={original.timezone} />}
     {settings && <section className="app-panel space-y-3">
       <h2 className="text-xl font-bold">Предпросмотр и пробный заказ</h2>
       <div className="space-y-1"><strong>{settings.shopName}</strong><p>{settings.catalogLabel}</p></div>

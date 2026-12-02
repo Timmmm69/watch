@@ -10,7 +10,8 @@ export type Cart = { id: string; currency: string; items: CartLine[]; totalMinor
 type PurchaseContext = { channel: "DIRECT" | "REFERRAL"; touchId: string | null; expiresAt: string | null;
   referralProductId: string | null; partnerDisplayName: string | null; available?: boolean };
 type ReferralOffer = Omit<PurchaseContext, "channel">;
-export type ContextualCart = Cart & { purchaseContext?: PurchaseContext; pendingReferral?: ReferralOffer | null };
+export type ContextualCart = Cart & { purchaseContext?: PurchaseContext; pendingReferral?: ReferralOffer | null;
+  offer?: { token: string; confirmationRequired: boolean } };
 const messages: Record<string, string> = {
   ITEM_UNAVAILABLE: "Этот товар больше нельзя заказать. Удалите его из корзины.", PRODUCT_NOT_ACTIVE: "Этот товар больше нельзя заказать. Удалите его из корзины.",
   VARIANT_NOT_ACTIVE: "Выбранный вариант товара больше недоступен. Удалите его из корзины.", OUT_OF_STOCK: "Недостаточно товара в наличии. Уменьшите количество или удалите позицию.",
@@ -21,6 +22,40 @@ const messages: Record<string, string> = {
   AUTH_REQUIRED: "Откройте приложение заново через Telegram.", SESSION_EXPIRED: "Откройте приложение заново через Telegram."
 };
 const money = (minor: number, currency: string) => new Intl.NumberFormat("ru-BY", { style: "currency", currency }).format(minor / 100);
+
+export function OfferConfirmation({ cart, csrfToken, disabled, onConfirmed, onStale }: {
+  cart: ContextualCart; csrfToken: string; disabled: boolean;
+  onConfirmed: (cart: ContextualCart) => void; onStale: () => Promise<unknown>;
+}) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const offer = cart.offer;
+  if (!offer) return null;
+  async function confirm(token: string) {
+    if (pending || disabled) return;
+    setPending(true);
+    setError("");
+    try {
+      const response = await fetch("/api/v1/cart/confirm-offer", {
+        method: "POST", headers: { "content-type": "application/json", "x-csrf-token": csrfToken },
+        body: JSON.stringify({ token }), cache: "no-store",
+      });
+      if (response.status === 409) {
+        await onStale();
+        setError("Условия снова изменились. Проверьте обновлённые данные.");
+      } else if (response.ok) onConfirmed(await response.json() as ContextualCart);
+      else setError("Не удалось подтвердить условия. Обновите корзину и повторите попытку.");
+    } catch {
+      setError("Не удалось подтвердить условия. Проверьте связь и повторите попытку.");
+    } finally { setPending(false); }
+  }
+  return <div className="my-3 space-y-2">
+    <p role="status">Условия покупки обновились. Проверьте товары, источник покупки и сумму {money(cart.totalMinor, cart.currency)}.</p>
+    <button type="button" disabled={disabled || pending} className="app-button min-h-11 disabled:opacity-40"
+      onClick={() => void confirm(offer.token)}>{pending ? "Подтверждение…" : "Принять новые условия"}</button>
+    {error && <p role="alert" className="text-danger">{error}</p>}
+  </div>;
+}
 
 export function useCart(csrfToken: string) {
   const [cart, setCart] = useState<ContextualCart | null>(null);
@@ -190,13 +225,15 @@ export function CartScreen({ csrfToken }: { csrfToken: string }) {
           {pending.has(item.variantId) && <span role="status" className="animate-pulse">Сохранение…</span>}
         </div>
       </li>)}</ul>
+      {cart.offer?.confirmationRequired && <OfferConfirmation cart={cart} csrfToken={csrfToken}
+        disabled={contextPending || readOnly || pending.size > 0} onConfirmed={() => { void refresh(); }} onStale={refresh} />}
       <button type="button" disabled={contextPending || readOnly || pending.has("clear")} className="mt-4 min-h-11 underline disabled:opacity-40"
         onClick={() => void mutate("clear", undefined, true)}>{pending.has("clear") ? "Очистка…" : "Очистить корзину"}</button>
       {errors.clear && <p role="alert" className="text-danger">{errors.clear}</p>}
       <section className="fixed inset-x-0 bottom-0 border-t border-hairline bg-canvas px-5 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <div className="mx-auto max-w-4xl"><p className="text-lg">Итого: {money(cart.totalMinor, cart.currency)}</p>
           {!cart.canCheckout && <p className="text-sm text-warning">Проверьте отмеченные товары перед оформлением заказа.</p>}
-          <button type="button" disabled={contextPending || readOnly || !cart.canCheckout || pending.size > 0 || (cart.purchaseContext?.channel === "REFERRAL" && cart.purchaseContext.available === false)}
+          <button type="button" disabled={contextPending || readOnly || !cart.canCheckout || pending.size > 0 || cart.offer?.confirmationRequired || (cart.purchaseContext?.channel === "REFERRAL" && cart.purchaseContext.available === false)}
             onClick={() => router.push("/checkout")} className="app-button app-button-primary mt-2 min-h-11 w-full disabled:opacity-40">Оформить заказ</button>
         </div>
       </section>
