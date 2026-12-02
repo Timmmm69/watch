@@ -1,10 +1,13 @@
 import { z } from "zod";
+
+export * from "./shop-settings.js";
 export * from "./admin-partners.js";
 export * from "./owner-analytics.js";
 
 export const analyticsQuerySchema = z.object({
   from: z.string().datetime({ offset: true }),
-  to: z.string().datetime({ offset: true })
+  to: z.string().datetime({ offset: true }),
+  currency: z.string().regex(/^[A-Z]{3}$/).optional()
 }).strict().refine(({ from, to }) => {
   const span = Date.parse(to) - Date.parse(from);
   return span > 0 && span <= 365 * 86400000;
@@ -247,6 +250,7 @@ export const orderExpenseReviewRequestSchema = z.object({ operationKey: z.string
   expenseEntryCount: z.number().int().nonnegative(), reviewedTotalMinor: z.number().int().min(0).max(2_000_000_000)
 }).strict();
 export interface OrderFinanceResponse {
+  currency?: string;
   cashMinor: number; retainedSalesMinor: number; outstandingMinor: number; covered: boolean;
   expensesMinor: number | null; expenseEntryCount: number; recordedExpensesMinor: number;
   money: { id: string; kind: string; amountMinor: number; reference: string; occurredAt: string; actorUserId: string; correctsEntryId: string | null }[];

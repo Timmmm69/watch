@@ -12,6 +12,7 @@ import { OrderCompletionWorker, startScheduledOrderCompletion } from "../orders/
 import { verifyS12FinancialData } from "../finance/gate.js";
 import { verifyInstalledRelease } from "../operations/readiness.js";
 import { cleanupTransportData, startScheduledCleanup } from "../operations/maintenance.js";
+import { ShopSettingsService } from "../shop/settings.js";
 import { writeFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +21,7 @@ config({ path: fileURLToPath(new URL("../../../../.env", import.meta.url)), quie
 const runtime = loadApiRuntimeConfig();
 if (runtime.INVENTORY_PROVIDER !== "native") throw new Error("Referral commerce requires INVENTORY_PROVIDER=native and explicit inventory initialization");
 const pool = createDatabasePool(runtime.DATABASE_URL);
+const shopSettings = new ShopSettingsService(pool,runtime.PLATFORM_CURRENCY,runtime.BUSINESS_TIMEZONE);
 try {
   await verifyInstalledRelease(pool, runtime);
   await verifyS12FinancialData(pool);
@@ -72,7 +74,8 @@ async function runInboxLoop(): Promise<void> {
         token: runtime.TELEGRAM_BOT_TOKEN,
         appBaseUrl: runtime.APP_BASE_URL,
         supportContact: runtime.SUPPORT_CONTACT,
-        nativeCommerce: true
+        nativeCommerce: true,
+        shop: await shopSettings.presentation(),
       });
       await inbox.complete(update);
     } catch (error) {
@@ -97,7 +100,9 @@ async function runOutboxLoop(): Promise<void> {
       continue;
     }
     try {
-      await dispatchEvent(pool, event, dispatchConfig, sendMessage);
+      const shop = await shopSettings.presentation();
+      await dispatchEvent(pool, event, dispatchConfig, (chatId, message) =>
+        sendMessage(chatId, shop ? shop.shopName + "\n\n" + message : message));
       await outbox.complete(event);
     } catch (error) {
       logger.error({ eventId: event.id, type: event.type,

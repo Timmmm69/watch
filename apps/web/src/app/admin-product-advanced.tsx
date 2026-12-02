@@ -1,6 +1,6 @@
 "use client";
 import { useRef, useState } from "react";
-import { rublesToMinor, minorToRubles } from "@watch/contracts";
+import { rublesToMinor, minorToRubles, type ShopPresentation } from "@watch/contracts";
 import {
   Field,
   StatusOptions,
@@ -18,7 +18,8 @@ type FormActions = {
 export function VariantForm({
   mutate,
   save,
-}: FormActions & { variant?: Variant }) {
+  shop,
+}: FormActions & { variant?: Variant; shop?: ShopPresentation | undefined }) {
   const pending = useRef<{ signature: string; payload: object } | null>(null);
   return (
     <form
@@ -40,7 +41,7 @@ export function VariantForm({
                 }
               : {}),
             partnerCommissionUnitMinor: rublesToMinor(
-              String(form.get("commission")),
+              String(form.get("commission") ?? "0"),
             ),
             supplierSettlementUnitMinor: form.get("settlement")
               ? rublesToMinor(String(form.get("settlement")))
@@ -68,9 +69,9 @@ export function VariantForm({
         });
       }}
     >
-      <h3>Добавить вариант часов</h3>
+      <h3>{shop ? "Добавить вариант товара" : "Добавить вариант часов"}</h3>
       <p className="text-sm text-muted">
-        Например, другой цвет циферблата. Начальный остаток — 0. Поступление
+        {shop ? "Например, другой цвет или размер." : "Например, другой цвет циферблата."} Начальный остаток — 0. Поступление
         можно внести ниже.
       </p>
       <Field label="Отличие варианта">
@@ -78,10 +79,10 @@ export function VariantForm({
           className={inputClass}
           name="label"
           maxLength={200}
-          placeholder="Например, синий циферблат"
+          placeholder={shop ? "Например, чёрный" : "Например, синий циферблат"}
         />
       </Field>
-      <Field label="Цена, руб.">
+      <Field label={shop ? "Цена, " + shop.currency : "Цена, руб."}>
         <input
           className={inputClass}
           name="price"
@@ -90,7 +91,7 @@ export function VariantForm({
           required
         />
       </Field>
-      <Field label="Цена для продавца, руб.">
+      {shop?.partnersEnabled !== false && <><Field label="Цена для продавца, руб.">
         <input className={inputClass} name="seller" inputMode="decimal" />
       </Field>
       <Field label="Реферальная комиссия, руб.">
@@ -104,7 +105,7 @@ export function VariantForm({
       </Field>
       <Field label="Расчёт с поставщиком, руб. (необязательно)">
         <input className={inputClass} name="settlement" inputMode="decimal" />
-      </Field>
+      </Field></>}
       <details>
         <summary>Свой артикул</summary>
         <Field label="Артикул варианта">

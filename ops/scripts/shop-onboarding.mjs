@@ -163,6 +163,7 @@ async function acceptSetup(directory, state, input, validateBot) {
     APP_BASE_URL: state.config.shopOrigin,
     TELEGRAM_BOT_USERNAME: username,
     ADMIN_TELEGRAM_IDS: data.adminId,
+    SHOP_OWNER_TELEGRAM_ID: data.adminId,
     SUPPORT_CONTACT: data.support,
     PLATFORM_CURRENCY: "BYN",
     BUSINESS_TIMEZONE: "Europe/Minsk",

@@ -13,12 +13,18 @@ const retainedItems = `SELECT i.*, i.quantity - COALESCE((
   FROM order_items i`;
 
 export class AnalyticsService {
-  get owner() { return new OwnerAnalyticsService(this.pool, this.currency, this.overdueSeconds); }
+  get owner() { return new OwnerAnalyticsService(this.pool, this.currency, this.overdueSeconds,
+    this.configurableShop ? this.timezone : "Europe/Minsk", this.configurableShop); }
   constructor(private readonly pool: Pool, private readonly currency: string,
     private readonly timezone = "UTC", private readonly inventoryMaxAgeSeconds = 600,
-    private readonly overdueSeconds?: number) {}
+    private readonly overdueSeconds?: number, private readonly configurableShop = false) {}
 
   async summary(query: AnalyticsQuery): Promise<AnalyticsSummary> {
+    const profile = this.configurableShop
+      ? (await this.pool.query<{ currency: string; timezone: string }>("SELECT currency,timezone FROM shop_settings WHERE singleton_id=1")).rows[0]
+      : undefined;
+    const currency = query.currency ?? profile?.currency ?? this.currency;
+    const timezone = profile?.timezone ?? this.timezone;
     // One statement gives all projections the same database snapshot. Order metrics use creation cohorts;
     // touch metrics deliberately include attributed orders outside the selected period, up to touch expiry.
     const result = await this.pool.query<AnalyticsSummary & { eligibleRetained: number }>(`
@@ -26,9 +32,9 @@ export class AnalyticsService {
       cohort AS (SELECT o.*, EXISTS(SELECT 1 FROM retained_items i WHERE i.order_id=o.id AND i.retained_quantity>0)
         AND o.status='COMPLETED' AS retained,
         EXISTS(SELECT 1 FROM returns r WHERE r.order_id=o.id AND r.status='COMPLETED') AS returned
-        FROM orders o WHERE o.created_at >= $1::timestamptz AND o.created_at < $2::timestamptz),
+        FROM orders o WHERE o.currency=$4 AND o.created_at >= $1::timestamptz AND o.created_at < $2::timestamptz),
       touches AS (SELECT t.id, COUNT(o.id) AS orders FROM attribution_touches t
-        LEFT JOIN orders o ON o.attribution_touch_id=t.id AND o.created_at < t.expires_at
+        LEFT JOIN orders o ON o.attribution_touch_id=t.id AND o.created_at < t.expires_at AND o.currency=$4
         WHERE t.occurred_at >= $1::timestamptz AND t.occurred_at < $2::timestamptz GROUP BY t.id),
       contribution AS (SELECT COALESCE(SUM(i.retained_quantity),0)::float8 AS units,
         COALESCE(SUM(i.retained_quantity) FILTER (WHERE i.supplier_settlement_unit_snapshot_minor IS NOT NULL),0)::float8 AS covered,
@@ -37,7 +43,7 @@ export class AnalyticsService {
           FILTER (WHERE i.supplier_settlement_unit_snapshot_minor IS NOT NULL),0)::float8 AS margin
         FROM retained_items i JOIN cohort o ON o.id=i.order_id WHERE o.retained),
       first_sales AS (SELECT o.partner_id_snapshot AS partner_id, MIN(o.completed_at) AS sold_at
-        FROM orders o WHERE o.status='COMPLETED' AND o.commission_eligible_snapshot
+        FROM orders o WHERE o.currency=$4 AND o.status='COMPLETED' AND o.commission_eligible_snapshot
         AND EXISTS(SELECT 1 FROM retained_items i WHERE i.order_id=o.id AND i.retained_quantity>0)
         GROUP BY o.partner_id_snapshot),
       sale_times AS (SELECT EXTRACT(epoch FROM (s.sold_at-MIN(a.accepted_at)))::float8 AS seconds
@@ -71,9 +77,9 @@ export class AnalyticsService {
         (SELECT json_build_object('partners',COUNT(*),'averageSeconds',AVG(seconds)) FROM sale_times) AS "firstSale",
         (SELECT COALESCE(json_agg(json_build_object('week',to_char(w,'YYYY-MM-DD'),'activePartners',active,
           'retainedPartners',retained,'rate',retained::float8/NULLIF(active,0)) ORDER BY w),'[]') FROM retention) AS "weeklyRetention"
-      FROM cohort`, [query.from, query.to, this.timezone]);
+      FROM cohort`, [query.from, query.to, timezone, currency]);
     const row = result.rows[0]!;
-    return analyticsSummarySchema.parse({ ...row, ...query, currency: this.currency, timezone: this.timezone,
+    return analyticsSummarySchema.parse({ ...row, ...query, currency, timezone,
       retainedOrdersPerActivePartner: ratio(row.eligibleRetained, row.activeSellingPartners),
       touchConversionRate: ratio(row.convertedTouches, row.referralTouches), ordersPerTouch: ratio(row.referralOrders, row.referralTouches),
       deliveryRate: ratio(row.deliveredOrders, row.orders), cancellationRate: ratio(row.cancelledOrders, row.orders),

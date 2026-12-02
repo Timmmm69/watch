@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { lockShopSettings, shopCurrency, shopPartnersEnabled } from "../shop/settings.js";
 import type { LegalDocumentRef, LegalDocumentType } from "@watch/config";
 import { checkoutRequestSchema, MAX_CART_LINES, MAX_ORDER_TOTAL_MINOR, type CheckoutRequest, type CheckoutOrder } from "@watch/contracts";
 import { computeInventoryAvailability, DEFAULT_INVENTORY_MAX_AGE_SECONDS, type InventorySourceStatus } from "../inventory/availability.js";
@@ -56,7 +57,7 @@ function checkedMoney(value: bigint): number {
 export class CheckoutService {
   constructor(private readonly pool: Pool, private readonly currency: string,
     private readonly legal: Partial<Record<LegalDocumentType, LegalDocumentRef>>,
-    private readonly maxAgeSeconds = DEFAULT_INVENTORY_MAX_AGE_SECONDS) {}
+    private readonly maxAgeSeconds = DEFAULT_INVENTORY_MAX_AGE_SECONDS, private readonly configurableShop = false) {}
 
   private async currentDocument(client: PoolClient, type: LegalDocumentType, now: Date) {
     const ref = this.legal[type];
@@ -78,6 +79,7 @@ export class CheckoutService {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      if (this.configurableShop) await lockShopSettings(client);
       // Before Buyer/Partner/catalog locks: serialize legacy checkout with cutover.
       await client.query("SELECT pg_advisory_xact_lock_shared(1463899203,2)");
       const buyer = (await client.query<{ is_blocked: boolean }>("SELECT is_blocked FROM users WHERE id = $1 FOR UPDATE", [buyerId])).rows[0];
@@ -98,6 +100,10 @@ export class CheckoutService {
         ? (await client.query<{ id: string; purchase_channel: "DIRECT" | "REFERRAL"; attribution_touch_id: string | null; attribution_expires_at: Date | null }>("SELECT id,purchase_channel,attribution_touch_id,attribution_expires_at FROM carts WHERE buyer_user_id = $1 FOR UPDATE", [buyerId])).rows[0]
         : (await client.query<{ id: string; purchase_channel?: "DIRECT" | "REFERRAL"; attribution_touch_id?: string | null; attribution_expires_at?: Date | null }>("SELECT id FROM carts WHERE buyer_user_id = $1 FOR UPDATE", [buyerId])).rows[0];
       if (!cart) throw new CheckoutError("CART_EMPTY");
+      const currency = this.configurableShop ? await shopCurrency(client, this.currency) : this.currency;
+      if (cart.purchase_channel === "REFERRAL" && this.configurableShop && !await shopPartnersEnabled(client)) {
+        throw new CheckoutError("CART_CHANGED", { reason: "REFERRAL_UNAVAILABLE" });
+      }
       const touch = contextAwareNative && cart.purchase_channel === "REFERRAL" && cart.attribution_touch_id && cart.attribution_expires_at && cart.attribution_expires_at > now
         ? (await client.query<{ id: string; partner_id: string }>(`SELECT t.id,t.partner_id FROM attribution_touches t JOIN referral_links l ON l.id=t.referral_link_id
             WHERE t.id=$1 AND t.buyer_user_id=$2 AND t.expires_at>$3 AND l.status='ACTIVE'`, [cart.attribution_touch_id,buyerId,now])).rows[0]
@@ -138,7 +144,7 @@ export class CheckoutService {
       if (!native) await client.query("SELECT variant_id FROM inventory_items WHERE variant_id = ANY($1::uuid[]) ORDER BY variant_id FOR UPDATE", [ids]);
       const unavailable = commercial.filter((row) => row.status !== "ACTIVE" || row.product_status !== "ACTIVE").map((row) => row.id);
       if (unavailable.length) throw new CheckoutError("CART_CHANGED", { reason: "ITEM_UNAVAILABLE", affectedVariantIds: unavailable });
-      if (commercial.length !== lines.length || commercial.some((row) => !products.includes(row.product_id) || row.currency !== this.currency)
+      if (commercial.length !== lines.length || commercial.some((row) => !products.includes(row.product_id) || row.currency !== currency)
         || new Set(commercial.map((row) => row.supplier_id)).size !== 1) throw new CheckoutError("INTERNAL_INVARIANT_VIOLATION");
       for (const line of lines) {
         if (native) {
@@ -193,7 +199,7 @@ export class CheckoutService {
              privacy_acknowledged_at, idempotency_key, request_fingerprint, created_at, updated_at${native ? ", inventory_mode" : ""})
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11,$12,$12,$13,$14,$12,$12${native ? ", 'native'" : ""}) RETURNING *`,
           [id, publicNumber, buyerId, commercial[0]!.supplier_id, touch?.id ?? null, touch?.partner_id ?? null, eligible,
-            this.currency, checkedMoney(total), sales.id, privacy.id, now, key, fingerprint])).rows[0]!;
+            currency, checkedMoney(total), sales.id, privacy.id, now, key, fingerprint])).rows[0]!;
           await client.query("RELEASE SAVEPOINT order_number_insert");
           return row;
         } catch (error) { await client.query("ROLLBACK TO SAVEPOINT order_number_insert"); throw error; }

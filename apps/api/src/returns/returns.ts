@@ -6,6 +6,7 @@ import { adminReturnCreateRequestSchema, adminReturnInspectionSchema,
 import { CommissionError, reverseCommission } from "../finance/commissions.js";
 import { NativeInventoryError, NativeInventoryService, usesNativeInventory } from "../inventory/native.js";
 import { releaseUnaffectedCommissions } from "../orders/completion.js";
+import { lockShopSettings, shopCurrency } from "../shop/settings.js";
 
 export class ReturnError extends Error {
   constructor(readonly code: "NOT_FOUND" | "VALIDATION_ERROR" | "RETURN_NOT_ALLOWED"
@@ -22,7 +23,7 @@ interface ItemRow {
 }
 
 export class AdminReturnService {
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly pool: Pool, private readonly configurableShop = false) {}
 
   private project(row: ReturnRow & { public_number: string; item_count: number }) {
     return {
@@ -88,6 +89,7 @@ export class AdminReturnService {
     let returnId = randomUUID();
     try {
       await client.query("BEGIN");
+      await lockShopSettings(client);
       if (idempotencyKey) {
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`return-create:${actorUserId}:${idempotencyKey}`]);
         const previous = (await client.query("SELECT id,create_fingerprint FROM returns WHERE created_by_admin_user_id=$1 AND create_idempotency_key=$2", [actorUserId, idempotencyKey])).rows[0];
@@ -147,6 +149,7 @@ export class AdminReturnService {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      await lockShopSettings(client);
       // Identity is immutable; acquire financial locks before locking the Return.
       const identity = (await client.query<{ order_id: string; partner_id_snapshot: string | null }>(
         `SELECT r.order_id,o.partner_id_snapshot FROM returns r JOIN orders o ON o.id=r.order_id WHERE r.id=$1`, [id])).rows[0];
@@ -255,11 +258,13 @@ export class AdminReturnService {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      await lockShopSettings(client);
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [key]);
-      const identity = (await client.query(`SELECT r.order_id,o.partner_id_snapshot,o.economic_regime,to_jsonb(o)->>'inventory_mode' AS inventory_mode FROM returns r
+      const identity = (await client.query(`SELECT r.order_id,o.partner_id_snapshot,o.economic_regime,o.currency,to_jsonb(o)->>'inventory_mode' AS inventory_mode FROM returns r
         JOIN orders o ON o.id=r.order_id WHERE r.id=$1`, [id])).rows[0];
       if (!identity) throw new ReturnError("NOT_FOUND");
       if (!usesNativeInventory(identity)) throw new ReturnError("RETURN_NOT_ALLOWED");
+      const restoreValuation = !this.configurableShop || identity.currency === await shopCurrency(client, identity.currency);
       if (identity.partner_id_snapshot) await client.query("SELECT id FROM partners WHERE id=$1 FOR UPDATE", [identity.partner_id_snapshot]);
       const inventory = new NativeInventoryService(this.pool);
       const lines = (await client.query(`SELECT oi.id,oi.variant_id,oi.quantity AS original_quantity,oi.allocated_procurement_cost_minor,
@@ -293,11 +298,12 @@ export class AdminReturnService {
             throw new ReturnError("RETURN_QUANTITY_EXCEEDED");
           await inventory.inspectReturn(client, { actorUserId, operationKey: key, reason: data.reason, occurredAt: now },
             stocks.get(line.variant_id)!, { ...entry, returnedQuantityBefore: inspected.total,
-              originalQuantity: line.original_quantity, originalCost: line.allocated_procurement_cost_minor });
+              originalQuantity: line.original_quantity, originalCost: line.allocated_procurement_cost_minor, restoreValuation });
         }
         await client.query(`INSERT INTO audit_logs(id,actor_user_id,action,entity_type,entity_id,request_id,metadata)
           VALUES($1,$2,'admin.return.inspect','Return',$3,$4,$5)`,
-        [randomUUID(), actorUserId, id, requestId ?? null, { operationKey: data.operationKey, items: entries }]);
+        [randomUUID(), actorUserId, id, requestId ?? null, { operationKey: data.operationKey, items: entries,
+          ...(!restoreValuation ? { originalCurrency: identity.currency, restoredStockValuation: "UNKNOWN" } : {}) }]);
       }
       await client.query("COMMIT");
     } catch (error) {

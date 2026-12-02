@@ -1,8 +1,9 @@
 name: Dependency security
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/stage-*']
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

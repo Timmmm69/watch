@@ -233,7 +233,7 @@ export class NativeInventoryService {
    * in this immutable fact as a loss (cost minus saleableCost), never an expense. */
   async inspectReturn(client: PoolClient, op: InventoryOperation, stock: NativeStock, item: {
     returnItemId: string; quantity: number; saleableQuantity: number; returnedQuantityBefore: number;
-    originalQuantity: number; originalCost: number | null;
+    originalQuantity: number; originalCost: number | null; restoreValuation?: boolean;
   }): Promise<void> {
     const slice = (quantity: number) => item.originalCost === null ? null : Number(
       BigInt(item.originalCost) * BigInt(item.returnedQuantityBefore + quantity) / BigInt(item.originalQuantity)
@@ -241,8 +241,9 @@ export class NativeInventoryService {
     const cost = slice(item.quantity), saleableCost = slice(item.saleableQuantity);
     if (item.saleableQuantity > 0) {
       const free = stock.native_on_hand - stock.native_reserved_quantity;
-      stock.native_free_value_minor = free === 0 ? saleableCost
-        : stock.native_free_value_minor === null || saleableCost === null ? null : stock.native_free_value_minor + saleableCost;
+      const incomingValue = item.restoreValuation === false ? null : saleableCost;
+      stock.native_free_value_minor = free === 0 ? incomingValue
+        : stock.native_free_value_minor === null || incomingValue === null ? null : stock.native_free_value_minor + incomingValue;
       stock.native_on_hand += item.saleableQuantity;
     }
     minorInteger(stock.native_on_hand);

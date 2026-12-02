@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { lockShopSettings, shopPartnersEnabled } from "../shop/settings.js";
 import type { LegalDocumentRef, LegalDocumentType } from "@watch/config";
 import { dropshipCheckoutRequestSchema, MAX_ORDER_TOTAL_MINOR, type DropshipCheckoutOrder } from "@watch/contracts";
 import { NativeInventoryError, NativeInventoryService, allocateCost, inventoryTransaction } from "../inventory/native.js";
@@ -21,7 +22,7 @@ interface OrderRow {
 export class DropshipCheckoutService {
   private readonly inventory: NativeInventoryService;
   constructor(private readonly pool: Pool, private readonly currency: string,
-    private readonly legal: Partial<Record<LegalDocumentType, LegalDocumentRef>>) {
+    private readonly legal: Partial<Record<LegalDocumentType, LegalDocumentRef>>, private readonly configurableShop = false) {
     this.inventory = new NativeInventoryService(pool);
   }
 
@@ -50,6 +51,7 @@ export class DropshipCheckoutService {
     const request = parsed.data;
     const fingerprint = createHash("sha256").update(JSON.stringify(request)).digest("hex");
     return inventoryTransaction(this.pool, async (client) => {
+      if (this.configurableShop) await lockShopSettings(client);
       // Partner first, shared with block/status/payout operations. FOR SHARE on User
       // prevents a concurrent user block from passing the eligibility check.
       const partner = (await client.query<{ id: string; status: string }>(
@@ -64,6 +66,7 @@ export class DropshipCheckoutService {
         if (existing.request_fingerprint !== fingerprint) throw new CheckoutError("IDEMPOTENCY_CONFLICT");
         return { order: await this.project(client, existing), created: false };
       }
+      if (this.configurableShop && !await shopPartnersEnabled(client)) throw new CheckoutError("PARTNER_REQUIRED");
       if (!(await client.query("SELECT 1 FROM inventory_authority WHERE mode='native'")).rowCount) throw new CheckoutError("INVENTORY_UNKNOWN");
       const now = (await client.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now;
       const terms = await this.document(client, "PARTNER_TERMS", request.partnerTermsDocumentId, now);

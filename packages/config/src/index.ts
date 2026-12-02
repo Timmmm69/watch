@@ -78,6 +78,7 @@ export const apiRuntimeConfigSchema = z.object({
   TELEGRAM_WEBHOOK_SECRET: z.string().regex(/^[A-Za-z0-9_-]{32,256}$/),
   SUPPORT_CONTACT: z.string().min(1),
   ADMIN_TELEGRAM_IDS: z.string().transform(parseAdminIds),
+  SHOP_OWNER_TELEGRAM_ID: z.string().regex(/^[1-9][0-9]{0,18}$/).optional(),
   CSRF_SECRET: z.string().transform(parseCsrfSecret),
   PLATFORM_CURRENCY: z.string().regex(/^[A-Z]{3}$/, "PLATFORM_CURRENCY must be a 3-letter ISO 4217 code"),
   BUSINESS_TIMEZONE: z.string().refine((value) => {
@@ -105,6 +106,9 @@ export const apiRuntimeConfigSchema = z.object({
   LEGAL_PRIVACY_ID: z.string().uuid().optional(),
   LEGAL_PRIVACY_VERSION: legalVersion.optional()
 }).superRefine((value, ctx) => {
+  if (value.SHOP_OWNER_TELEGRAM_ID && !value.ADMIN_TELEGRAM_IDS.includes(value.SHOP_OWNER_TELEGRAM_ID)) {
+    ctx.addIssue({ code: "custom", message: "The shop owner must be a configured administrator", path: ["SHOP_OWNER_TELEGRAM_ID"] });
+  }
   if (value.WATCH_PRIVATE_ACCESS === "1" && (value.INVENTORY_PROVIDER !== "native" || value.ADMIN_TELEGRAM_IDS.length === 0)) {
     ctx.addIssue({ code: "custom", message: "Private access requires native inventory and a configured owner", path: ["WATCH_PRIVATE_ACCESS"] });
   }

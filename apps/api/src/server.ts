@@ -26,6 +26,7 @@ import { OrderMoneyService } from "./finance/money.js";
 import { verifyS12FinancialData } from "./finance/gate.js";
 import { createConfiguredInventoryOrchestrator } from "./inventory/runtime.js";
 import { verifyInstalledRelease } from "./operations/readiness.js";
+import { ShopSettingsService } from "./shop/settings.js";
 
 config({ path: fileURLToPath(new URL("../../../.env", import.meta.url)), quiet: true });
 
@@ -33,9 +34,10 @@ const runtimeConfig = loadApiRuntimeConfig();
 if (runtimeConfig.INVENTORY_PROVIDER !== "native") throw new Error("Watch commerce requires INVENTORY_PROVIDER=native and explicit inventory initialization");
 const pool = createDatabasePool(runtimeConfig.DATABASE_URL);
 const adminTelegramIds = new Set(runtimeConfig.ADMIN_TELEGRAM_IDS);
+const ownerTelegramId = runtimeConfig.SHOP_OWNER_TELEGRAM_ID ?? (adminTelegramIds.size === 1 ? runtimeConfig.ADMIN_TELEGRAM_IDS[0] : undefined);
 const legalDocuments = new LegalDocuments(pool, currentLegalDocuments(runtimeConfig));
 const partnerService = new PartnerService(pool, legalDocuments);
-const catalogService = new CatalogService(pool, runtimeConfig.PLATFORM_CURRENCY, undefined, runtimeConfig.INVENTORY_MAX_AGE_SECONDS, undefined, true);
+const catalogService = new CatalogService(pool, runtimeConfig.PLATFORM_CURRENCY, undefined, runtimeConfig.INVENTORY_MAX_AGE_SECONDS, undefined, true, true, true);
 const inventoryService = new InventoryService(pool, undefined, runtimeConfig.INVENTORY_MAX_AGE_SECONDS);
 const inventoryOrchestrator = createConfiguredInventoryOrchestrator(pool, runtimeConfig);
 const storageFields = ["OBJECT_STORAGE_ENDPOINT", "OBJECT_STORAGE_REGION", "OBJECT_STORAGE_BUCKET", "OBJECT_STORAGE_ACCESS_KEY_ID", "OBJECT_STORAGE_SECRET_ACCESS_KEY"] as const;
@@ -47,23 +49,25 @@ const objectStorage = new S3ObjectStorage(
   process.env.OBJECT_STORAGE_REGION!, process.env.OBJECT_STORAGE_ACCESS_KEY_ID!,
   process.env.OBJECT_STORAGE_SECRET_ACCESS_KEY!
 );
-const assetService = new AssetService(pool, objectStorage);
+const assetService = new AssetService(pool, objectStorage, undefined, true);
 const checkReadiness = async () => {
   await verifyInstalledRelease(pool, runtimeConfig);
 };
 const app = createApp({
-  ownerCatalog: new OwnerCatalogService(pool, runtimeConfig.PLATFORM_CURRENCY, objectStorage, fileURLToPath(new URL("../fixtures/demo-catalog/", import.meta.url))),
+  shopSettings: new ShopSettingsService(pool, runtimeConfig.PLATFORM_CURRENCY, runtimeConfig.BUSINESS_TIMEZONE),
+  ownerCatalog: new OwnerCatalogService(pool, runtimeConfig.PLATFORM_CURRENCY, objectStorage, fileURLToPath(new URL("../fixtures/demo-catalog/", import.meta.url)), true),
   nativeCommerce: true,
   supportContact: runtimeConfig.SUPPORT_CONTACT,
   ...(runtimeConfig.API_TRUSTED_PROXY_IP ? { trustedProxyIp: runtimeConfig.API_TRUSTED_PROXY_IP } : {}),
   analytics: new AnalyticsService(pool, runtimeConfig.PLATFORM_CURRENCY, runtimeConfig.BUSINESS_TIMEZONE,
-    runtimeConfig.INVENTORY_MAX_AGE_SECONDS, runtimeConfig.ORDER_OVERDUE_SECONDS),
+    runtimeConfig.INVENTORY_MAX_AGE_SECONDS, runtimeConfig.ORDER_OVERDUE_SECONDS, true),
   checkReadiness,
   auth: {
     store: new SessionStore(pool, adminTelegramIds, telegramAccessAllowlist(runtimeConfig)),
     csrfSecret: runtimeConfig.CSRF_SECRET,
     appBaseUrl: runtimeConfig.APP_BASE_URL,
     adminIds: () => adminTelegramIds,
+    ...(ownerTelegramId ? { ownerTelegramId } : {}),
     botToken: runtimeConfig.TELEGRAM_BOT_TOKEN
   },
   legal: legalDocuments,
@@ -71,16 +75,16 @@ const app = createApp({
   adminPartners: new AdminPartnerService(pool, legalDocuments),
   referral: new ReferralService(pool, legalDocuments, runtimeConfig.TELEGRAM_BOT_USERNAME),
   catalog: { service: catalogService },
-  cart: new CartService(pool, runtimeConfig.PLATFORM_CURRENCY, runtimeConfig.INVENTORY_MAX_AGE_SECONDS),
+  cart: new CartService(pool, runtimeConfig.PLATFORM_CURRENCY, runtimeConfig.INVENTORY_MAX_AGE_SECONDS, true),
   orders: new AdminOrderService(pool, runtimeConfig.ORDER_HOLD_DAYS, runtimeConfig.ORDER_OVERDUE_SECONDS,
     "NONE"),
-  returns: new AdminReturnService(pool),
+  returns: new AdminReturnService(pool, true),
   money: new OrderMoneyService(pool),
   orderViews: new OrderViewService(pool, runtimeConfig.SUPPORT_CONTACT),
   earnings: new PartnerEarningsService(pool),
   payouts: new PayoutService(pool, runtimeConfig.PLATFORM_CURRENCY, currentLegalDocuments(runtimeConfig).PARTNER_TERMS!, runtimeConfig.MIN_PAYOUT_MINOR),
-  buyerCheckout: new CheckoutService(pool, runtimeConfig.PLATFORM_CURRENCY, currentLegalDocuments(runtimeConfig)),
-  partnerCheckout: new DropshipCheckoutService(pool, runtimeConfig.PLATFORM_CURRENCY, currentLegalDocuments(runtimeConfig)),
+  buyerCheckout: new CheckoutService(pool, runtimeConfig.PLATFORM_CURRENCY, currentLegalDocuments(runtimeConfig), undefined, true),
+  partnerCheckout: new DropshipCheckoutService(pool, runtimeConfig.PLATFORM_CURRENCY, currentLegalDocuments(runtimeConfig), true),
   inventory: { service: inventoryService, ...(inventoryOrchestrator ? { orchestrator: inventoryOrchestrator } : {}) },
   assets: { service: assetService },
   webhook: { secret: runtimeConfig.TELEGRAM_WEBHOOK_SECRET, inbox: new TelegramInbox(pool) }

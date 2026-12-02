@@ -8,10 +8,23 @@ import type { OwnerReport, OwnerWork, OwnerQueue } from "../../../../packages/co
 const inputClass = "min-h-11 rounded border border-slate-600 bg-slate-900 p-2";
 const queueLabels: Record<OwnerQueue,string> = { new:"Новые заказы",overdue:"Заказы с задержкой",unpaid:"Оплата не подтверждена после доставки",
   returns:"Возвраты: обработка, приёмка или возмещение",payouts:"Выплаты к обработке",inventory:"Ошибки склада" };
-const minskDate = (date: Date) => new Intl.DateTimeFormat("en-CA", { timeZone:"Europe/Minsk",year:"numeric",month:"2-digit",day:"2-digit" }).format(date);
+const shopDate = (date: Date, timeZone: string) => new Intl.DateTimeFormat("en-CA", { timeZone,year:"numeric",month:"2-digit",day:"2-digit" }).format(date);
 const shift = (date: string, days: number) => new Date(Date.parse(date)+days*86400000).toISOString().slice(0,10);
-// Date input represents Minsk midnight; the end is exclusive.
-const params = (dates: {from:string;to:string}) => new URLSearchParams({from:`${dates.from}T00:00:00+03:00`,to:`${dates.to}T00:00:00+03:00`}).toString();
+function startOfDay(date: string, timeZone: string): string {
+  if (timeZone === "Europe/Minsk") return date + "T00:00:00+03:00";
+  const midnight = Date.parse(date);
+  let start = midnight - 86_400_000;
+  let end = midnight + 86_400_000;
+  const format = new Intl.DateTimeFormat("en-CA", { timeZone,year:"numeric",month:"2-digit",day:"2-digit" });
+  while (end - start > 1) {
+    const middle = Math.floor((start + end) / 2);
+    if (format.format(middle) < date) start = middle;
+    else end = middle;
+  }
+  return new Date(end).toISOString();
+}
+const params = (dates: {from:string;to:string}, timeZone: string, currency?: string) =>
+  new URLSearchParams({from:startOfDay(dates.from,timeZone),to:startOfDay(dates.to,timeZone),...(currency ? { currency } : {})}).toString();
 const money = (n: number|null, currency: string) => n===null ? "Нет данных" : new Intl.NumberFormat("ru-BY",{style:"currency",currency}).format(n/100);
 const percent = (n: number|null) => n===null ? "Нет данных" : `${(n*100).toLocaleString("ru-BY",{maximumFractionDigits:1})}%`;
 
@@ -23,11 +36,15 @@ function ReportTable({ label, headers, children }: {label:string;headers:string[
 }
 const cell = "border-b border-slate-800 p-3 align-top";
 
-export function OwnerAnalyticsScreen({ dashboard=false }: {dashboard?:boolean}) {
+export function OwnerAnalyticsScreen({ dashboard=false, canConfigure, shop }: {
+  dashboard?:boolean; canConfigure?:boolean | undefined; shop?: import("@watch/contracts").ShopPresentation | undefined;
+}) {
   const router=useRouter(), search=useSearchParams();
   const queue=search.get("queue"), page=Number(search.get("page")??1);
-  const [dates,setDates]=useState(()=>{const to=shift(minskDate(new Date()),1); return {from:shift(to,-30),to};});
-  const [query,setQuery]=useState(()=>params(dates));
+  const timeZone=shop?.timezone ?? "Europe/Minsk";
+  const [currency,setCurrency]=useState(shop?.currency);
+  const [dates,setDates]=useState(()=>{const to=shift(shopDate(new Date(),timeZone),1); return {from:shift(to,-30),to};});
+  const [query,setQuery]=useState(()=>params(dates,timeZone,currency));
   const [report,setReport]=useState<OwnerReport|null>(null), [work,setWork]=useState<OwnerWork|null>(null);
   const [loading,setLoading]=useState(true), [error,setError]=useState(""), [blocked,setBlocked]=useState(false);
   const sequence=useRef(0);
@@ -52,7 +69,7 @@ export function OwnerAnalyticsScreen({ dashboard=false }: {dashboard?:boolean}) 
     button?.show();button?.onClick(back);return()=>{button?.offClick(back);button?.hide();};},[router,dashboard]);
   function apply(event:FormEvent) { event.preventDefault(); const days=(Date.parse(dates.to)-Date.parse(dates.from))/86400000;
     if(!(days>0 && days<=365)) {setError("Укажите корректный период до 365 дней.");return;}
-    const next=params(dates); if(next===query) void load();else setQuery(next);
+    const next=params(dates,timeZone,currency); if(next===query) void load();else setQuery(next);
   }
   const c=report?.cohort, fmt=(n:number|null)=>money(n,report?.currency??"BYN");
   const coverage=(v:OwnerReport["cohort"]["contribution"])=> <>{fmt(v.fullMinor)}<br/><span className="text-xs text-slate-300">
@@ -62,15 +79,21 @@ export function OwnerAnalyticsScreen({ dashboard=false }: {dashboard?:boolean}) 
     {v.payoutBlocked && <p className="text-amber-300">Текущие факты блокируют новую выплату. Проверьте оплату и возвраты.</p>}</>;
   return <main className="min-h-screen min-w-0 space-y-6 bg-slate-950 p-5 text-slate-100 sm:p-8">
     <nav aria-label="Администрирование" className="flex flex-wrap gap-5"><Link href="/admin">Обзор</Link><Link href="/admin/orders">Заказы</Link>
+      {canConfigure && <Link href="/admin/settings">Настройки магазина</Link>}
       <Link href="/admin/returns">Возвраты</Link><Link href="/admin/payouts">Выплаты</Link><Link href="/admin/inventory">Склад</Link>
       <Link href="/admin/partners">Партнёры</Link><Link href="/admin/analytics">Аналитика</Link><Link href="/shop">Магазин</Link></nav>
     <h1 className="text-2xl font-semibold">{queue ? "Рабочая очередь" : dashboard ? "Рабочий обзор владельца" : "Аналитика владельца"}</h1>
     {!blocked && !queue && <form onSubmit={apply} className="flex flex-wrap items-end gap-4">
-      <label className="grid gap-2">С даты (Минск)<input type="date" className={inputClass} required value={dates.from} onChange={e=>setDates({...dates,from:e.target.value})}/></label>
-      <label className="grid gap-2">До даты, не включая (Минск)<input type="date" className={inputClass} required value={dates.to} onChange={e=>setDates({...dates,to:e.target.value})}/></label>
+      <label className="grid gap-2">С даты ({shop ? timeZone : "Минск"})<input type="date" className={inputClass} required value={dates.from} onChange={e=>setDates({...dates,from:e.target.value})}/></label>
+      <label className="grid gap-2">До даты, не включая ({shop ? timeZone : "Минск"})<input type="date" className={inputClass} required value={dates.to} onChange={e=>setDates({...dates,to:e.target.value})}/></label>
+      {(report?.currencies?.length ?? 0) > 1 && <label className="grid gap-2">Валюта отчёта
+        <select className={inputClass} value={currency ?? report?.currency} onChange={e=>setCurrency(e.target.value)}>
+          {report?.currencies?.map(code=><option key={code}>{code}</option>)}
+        </select>
+      </label>}
       <button className={inputClass} disabled={loading}>Применить</button>
       {[7,30].map(days=><button className={inputClass} key={days} type="button" disabled={loading} onClick={()=>{
-        const to=shift(minskDate(new Date()),1), next={from:shift(to,-days),to};setDates(next);setQuery(params(next));}}>Последние {days} дней</button>)}
+        const to=shift(shopDate(new Date(),timeZone),1), next={from:shift(to,-days),to};setDates(next);setQuery(params(next,timeZone,currency));}}>Последние {days} дней</button>)}
     </form>}
     {!blocked && <button className={inputClass} disabled={loading} onClick={()=>void load()}>Обновить</button>}
     {error && <p role="alert">{error}</p>}{loading && <p role="status">Загружаем показатели…</p>}

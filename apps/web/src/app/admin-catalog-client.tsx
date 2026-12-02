@@ -18,7 +18,7 @@ import {
   type PageData,
   type ProductCard,
 } from "./admin-catalog-common";
-export function AdminCatalogScreen({ csrfToken }: { csrfToken: string }) {
+export function AdminCatalogScreen({ csrfToken, shop }: { csrfToken: string; shop?: import("@watch/contracts").ShopPresentation | undefined }) {
   const router = useRouter(),
     api = useAdminCatalogApi(csrfToken);
   const [query, setQuery] = useState("page=1&limit=20"),
@@ -161,7 +161,7 @@ export function AdminCatalogScreen({ csrfToken }: { csrfToken: string }) {
                   />
                 </Field>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <Field label="Цена, руб.">
+                  <Field label={shop ? "Цена, " + shop.currency : "Цена, руб."}>
                     <input
                       className={inputClass}
                       inputMode="decimal"

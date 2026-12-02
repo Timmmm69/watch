@@ -49,7 +49,7 @@ try {
       }
     }
     if(command==="preview") {
-      const preview=await new InitialInventoryImport(pool).preview(cells!,args["media-dir"]);
+      const preview=await new InitialInventoryImport(pool,undefined,true).preview(cells!,args["media-dir"]);
       console.log(JSON.stringify(preview,null,2));
       if(preview.errors.length)process.exitCode=1;
     } else {
@@ -61,7 +61,7 @@ try {
       if(command==="apply") {
         const storageNames=["OBJECT_STORAGE_BUCKET","OBJECT_STORAGE_ENDPOINT","OBJECT_STORAGE_REGION","OBJECT_STORAGE_ACCESS_KEY_ID","OBJECT_STORAGE_SECRET_ACCESS_KEY"] as const;
         const storage=storageNames.every(key=>process.env[key]) ? new S3ObjectStorage(...storageNames.map(key=>process.env[key]!) as [string,string,string,string,string]):undefined;
-        console.log(JSON.stringify(await new InitialInventoryImport(pool,storage).apply(cells!,args.confirm ?? "",op,args["media-dir"])));
+        console.log(JSON.stringify(await new InitialInventoryImport(pool,storage,true).apply(cells!,args.confirm ?? "",op,args["media-dir"])));
       } else if(["receipt","correction","valuation"].includes(command ?? "")) {
         if(!args.key || !args.sku || args.cost===undefined || args.quantity===undefined)throw new Error("--key --sku --quantity --cost required; unknown cost is 'unknown'");
         const matches=await pool.query("SELECT id FROM product_variants WHERE sku=$1",[args.sku]);
