@@ -18,7 +18,7 @@ async function shopFixture(root, name, number) {
   const folder = join(root, name);
   const invite = await createInvitation(folder, {
     shopOrigin: "https://" + name + ".company.org", setupOrigin: "https://" + name + "-setup.company.org",
-    release: "a".repeat(40), proxyNetwork: number, overdueSeconds: 3600, storageBucket: name + "-private",
+    release: "a".repeat(40), proxySubnet: "10.214." + number + ".0/24", overdueSeconds: 3600, storageBucket: name + "-private",
     storageRegion: "auto", storageEndpoint: "https://" + "a".repeat(32) + ".r2.cloudflarestorage.com",
     accessKeyFile, secretKeyFile,
   });

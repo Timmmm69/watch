@@ -50,8 +50,10 @@ function origin(value) {
 export async function createInvitation(directory, options, now = Date.now()) {
   const shopOrigin = origin(options.shopOrigin);
   const setupOrigin = origin(options.setupOrigin);
+  const proxyAddress = typeof options.proxySubnet === "string" && options.proxySubnet.endsWith(".0/24")
+    ? options.proxySubnet.slice(0, -3) : "";
   if (shopOrigin === setupOrigin || !/^[a-f0-9]{40}$/.test(options.release)
-    || !Number.isInteger(options.proxyNetwork) || options.proxyNetwork < 1 || options.proxyNetwork > 254
+    || isIP(proxyAddress) !== 4 || !/^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)/.test(proxyAddress)
     || !Number.isInteger(options.overdueSeconds) || options.overdueSeconds < 60 || options.overdueSeconds > 2592000
     || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(options.storageBucket)
     || !/^(auto|ru1)$/.test(options.storageRegion)
@@ -88,7 +90,7 @@ export async function createInvitation(directory, options, now = Date.now()) {
   await Promise.all(Object.entries(mounts).map(([name, value]) => save(join(secretDir, name), value + "\n", 0o644)));
   await saveState(folder, {
     id, status: "invited", config: {
-      shopOrigin, setupOrigin, release: options.release, proxyNetwork: options.proxyNetwork, overdueSeconds: options.overdueSeconds,
+      shopOrigin, setupOrigin, release: options.release, proxySubnet: options.proxySubnet, overdueSeconds: options.overdueSeconds,
       storageBucket: options.storageBucket, storageEndpoint: options.storageEndpoint, storageRegion: options.storageRegion,
     },
   });
@@ -154,7 +156,7 @@ async function acceptSetup(directory, state, input, validateBot) {
   }));
   await save(join(bootstrap, "manifest.json"), JSON.stringify({ supplierName: data.shopName, documents: artifacts }), 0o644);
   await save(join(directory, "secrets", "telegram_bot_token"), data.botToken + "\n", 0o644);
-  const prefix = "172.30." + state.config.proxyNetwork;
+  const prefix = state.config.proxySubnet.slice(0, -5);
   const values = {
     RELEASE_TAG: state.config.release,
     COMPOSE_PROJECT_NAME: "watch-shop-" + state.id,
