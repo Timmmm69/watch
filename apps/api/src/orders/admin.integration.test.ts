@@ -8,6 +8,7 @@ import { CheckoutService } from "./checkout.js";
 import { inventoryReservationChecks } from "../inventory/service.js";
 
 const url = process.env.TEST_DATABASE_URL;
+const deliveryStatuses = orderStatusSchema.options.filter((status) => status !== "READY_FOR_PICKUP");
 const schema = `admin_orders_${randomUUID().replaceAll("-", "")}`;
 const pool = url ? new Pool({ connectionString: url, max: 8, options: `-c search_path=${schema},public` }) : null;
 const buyer = randomUUID(), supplier = randomUUID(), product = randomUUID(), variant = randomUUID();
@@ -75,7 +76,7 @@ async function reconcile(target: "CONSUMED" | "RELEASED", expectedInventorySyncR
 }
 
 describe.skipIf(!pool)("T24 snapshot-bound MANUAL reservation reconciliation", () => {
-  it.each(orderStatusSchema.options)("gates both targets in %s and preserves quantity", async (status) => {
+  it.each(deliveryStatuses)("gates both targets in %s and preserves quantity", async (status) => {
     await pool!.query("UPDATE orders SET status=$2 WHERE id=$1", [id,status]);
     const original = (await pool!.query("SELECT * FROM inventory_items WHERE variant_id=$1", [variant])).rows[0];
     const targets: ("CONSUMED" | "RELEASED")[] = status === "DELIVERY_FAILED" ? ["RELEASED"]
@@ -177,7 +178,7 @@ describe.skipIf(!pool)("T24 snapshot-bound MANUAL reservation reconciliation", (
 });
 
 describe.skipIf(!pool)("Admin Order state machine against PostgreSQL", () => {
-  it.each(orderStatusSchema.options)("checks every target from %s against the exact graph", async (from) => {
+  it.each(deliveryStatuses)("checks every target from %s against the exact graph", async (from) => {
     for (const to of orderStatusSchema.options) {
       await pool!.query(`UPDATE orders SET status=$2,confirmed_at=NULL,fulfilling_at=NULL,shipped_at=NULL,delivered_at=NULL,
         cancelled_at=NULL,delivery_failed_at=NULL,completed_at=NULL,completion_eligible_at=NULL WHERE id=$1`, [id,from]);

@@ -152,7 +152,9 @@ describe.skipIf(!databaseUrl)("safe inventory orchestration against PostgreSQL",
       const pid = acquired[0]!;
       const activity = await pool!.query("SELECT state, xact_start FROM pg_stat_activity WHERE pid = $1", [pid]);
       expect(activity.rows[0]).toMatchObject({ state: "idle", xact_start: null });
-      const holder = await pool!.query("SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND classid = $1 AND objid = $2 AND granted", [...INVENTORY_SYNC_LOCK]);
+      const holder = await pool!.query(`SELECT pid FROM pg_locks WHERE locktype = 'advisory'
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+        AND classid = $1 AND objid = $2 AND granted`, [...INVENTORY_SYNC_LOCK]);
       expect(holder.rows).toEqual([{ pid }]);
       // Provider wait holds no Variant/InventoryItem row locks.
       const competitor = await pool!.connect();
@@ -279,7 +281,9 @@ describe.skipIf(!databaseUrl)("safe inventory orchestration against PostgreSQL",
   it("recovers a dead dedicated session as FAILED and allows the next holder to run", async () => {
     const provider = new FakeInventoryProvider();
     provider.fetchSnapshot = async () => {
-      const holder = await pool!.query("SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND classid = $1 AND objid = $2 AND granted", [...INVENTORY_SYNC_LOCK]);
+      const holder = await pool!.query(`SELECT pid FROM pg_locks WHERE locktype = 'advisory'
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+        AND classid = $1 AND objid = $2 AND granted`, [...INVENTORY_SYNC_LOCK]);
       await pool!.query("SELECT pg_terminate_backend($1)", [holder.rows[0].pid]);
       return { fetchedAt: new Date(), records: [] };
     };
