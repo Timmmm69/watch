@@ -31,13 +31,13 @@ describe.skipIf(!disposableUrl())("stage 4 partner settlement on PostgreSQL", ()
 
     const money = new OrderMoneyService(f.pool);
     await money.record(placed.id, owner.user, { kind: "RECEIPT", amountMinor: 10_000, operationKey: randomUUID(),
-      reference: `TEST:${randomUUID()}`, reason: "C receipt", occurredAt: when(), confirmed: true,
+      reference: "TEST:C:RECEIPT", reason: "C receipt", occurredAt: when(), confirmed: true,
       cashHolderPartnerId: partnerReceives ? partner.partner : null }, "money");
     const settlement = new PartnerSettlementService(f.pool);
     const first = await settlement.get(placed.id);
     expect(first.due).toEqual({ debtorPartnerId: partnerReceives ? partner.partner : null,
       creditorPartnerId: partnerReceives ? null : partner.partner, amountMinor: expected });
-    const transfer = { operationKey: randomUUID(), reference: `TEST:${randomUUID()}`, occurredAt: when(), confirmed: true,
+    const transfer = { operationKey: randomUUID(), reference: "TEST:C:TRANSFER", occurredAt: when(), confirmed: true,
       amountMinor: expected, debtorPartnerId: first.due!.debtorPartnerId, creditorPartnerId: first.due!.creditorPartnerId };
     await settlement.confirm(owner.user, placed.id, transfer);
     await expect(settlement.confirm(owner.user, placed.id, transfer)).resolves.toMatchObject({ due: null });
