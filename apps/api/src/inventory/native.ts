@@ -22,9 +22,9 @@ export interface NativeReservation {
   id: string; variant_id: string; economic_regime: string; status: string;
   quantity: number; allocated_procurement_cost_minor: number | null;
 }
-export function validateOperation(op: InventoryOperation): void {
+export function validateOperation(op: InventoryOperation, referenceTime = new Date()): void {
   if (!op.operationKey.trim() || op.operationKey.length > 200 || !op.reason.trim() || op.reason.length > 500
-    || !Number.isFinite(op.occurredAt.getTime()) || op.occurredAt > new Date()) throw new NativeInventoryError("INVALID_OPERATION");
+    || !Number.isFinite(op.occurredAt.getTime()) || op.occurredAt > referenceTime) throw new NativeInventoryError("INVALID_OPERATION");
 }
 export function minorInteger(value: number, max = 2147483647): void {
   if (!Number.isInteger(value) || value < 0 || value > max) throw new NativeInventoryError("INVALID_QUANTITY_OR_VALUE");
@@ -77,8 +77,8 @@ export class NativeInventoryService {
     quantity: number; cost: number | null; onHandDelta: number; reservedDelta?: number;
     initializationId?: string; reservationId?: string; returnItemId?: string;
     returnedQuantityBefore?: number; saleableQuantity?: number; saleableCost?: number | null;
-  }): Promise<void> {
-    validateOperation(op);
+  }, referenceTime?: Date): Promise<void> {
+    validateOperation(op, referenceTime);
     const id = randomUUID();
     await client.query(`UPDATE inventory_items SET native_initialization_id=$2,native_on_hand=$3,
       native_reserved_quantity=$4,native_free_value_minor=$5,native_reserved_known_value_minor=$6,
@@ -168,7 +168,10 @@ export class NativeInventoryService {
    * T46 checks that its cost and this reservation allocation agree. */
   async reserve(client: PoolClient, op: InventoryOperation, stock: NativeStock,
     orderId: string, quantity: number): Promise<{id: string; cost: number | null}> {
-    validateOperation(op); minorInteger(quantity,99);
+    // Checkout timestamps come from PostgreSQL, so validate them against the same clock.
+    const { now } = (await client.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!;
+    validateOperation(op, now);
+    minorInteger(quantity,99);
     if (!stock.native_initialization_id) throw new NativeInventoryError("NOT_INITIALIZED");
     const free=stock.native_on_hand-stock.native_reserved_quantity;
     if (quantity>free-stock.safety_buffer) throw new NativeInventoryError("INSUFFICIENT_STOCK");
@@ -182,7 +185,7 @@ export class NativeInventoryService {
     stock.native_free_value_minor=quantity===free ? 0 : cost===null ? null : stock.native_free_value_minor!-cost;
     stock.native_reserved_known_value_minor+=cost ?? 0;
     stock.native_reserved_unknown_quantity+=cost===null ? quantity : 0;
-    await this.write(client,stock,op,{kind:"RESERVE",quantity,cost,onHandDelta:0,reservedDelta:quantity,reservationId:id});
+    await this.write(client,stock,op,{kind:"RESERVE",quantity,cost,onHandDelta:0,reservedDelta:quantity,reservationId:id},now);
     return {id,cost};
   }
 

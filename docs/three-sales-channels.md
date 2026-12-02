@@ -12,4 +12,4 @@ Referral offers last seven days. A new link must not silently replace a populate
 
 Buyer personal orders and partner sales are separate. Referral partners see their order status/items and commission without recipient phone/address; only creators of manual partner orders can see the recipient details they supplied. Admin sees channel and all operational information.
 
-Historical orders, financial facts and applied migrations remain unchanged. The new migration adds cart context only. Production rollout uses an encrypted verified backup and the existing gated deployment.
+Historical orders, financial facts and applied migrations remain unchanged. The new migration adds cart context only. Production rollout uses an encrypted verified backup and the [release acceptance checklist](production-launch-t45.md).

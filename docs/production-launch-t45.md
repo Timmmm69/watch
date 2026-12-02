@@ -1,27 +1,36 @@
-> Current business authority: [FULL_BUILD_SPEC.md Section 31](../FULL_BUILD_SPEC.md#31-final-business-decision--2026-10-22), dated 2026-10-22. New sales use referral buyer checkout, fixed SKU commissions and native PostgreSQL inventory. Conflicting markup/Sheets workflow instructions below are historical; see [current operation](referral-native-commerce.md).
+# Проверка релиза и открытие продаж Watch
 
-# T45/T52 — checklist запуска native-дропшиппинга
-
-Источник: FULL_BUILD_SPEC.md §30. Старые результаты T45 не подтверждают T46–T52.
-Свежие доказательства и кандидат: [T52](release-t52.md). **Продажи BLOCKED** до
-закрытия всех применимых пунктов для production SHA и выбранной среды.
+Правила продаж описаны в [§33 спецификации](../FULL_BUILD_SPEC.md#33-three-independent-sales-channels--2026-10-28)
+и [описании трёх каналов](three-sales-channels.md). Для допуска к продажам нужны
+результаты для выбранной рабочей среды и конкретного production SHA.
 
 ## Доказательства и approval
 
-Сохранять SHA, время, оператора, среду, ожидаемый/фактический результат и SHA-256
+Сохранять SHA, время, оператора, среду, ожидаемый и фактический результат и SHA-256
 безопасного отчёта. Секреты и PII хранить отдельно. Сначала использовать закрытую
 приёмочную среду и разрешённых участников. Локальные синтетические данные не
 заменяют настоящую инвентаризацию, Telegram, сеть или восстановление после потери хоста.
 
+Для проверки исходной версии открыть прогоны [CI quality gate](../.github/workflows/ci.yml)
+и [Dependency security](../.github/workflows/security.yml) для кандидата. Они
+включают `pnpm audit --prod`, `pnpm typecheck`, `pnpm build`, тесты на одноразовой
+PostgreSQL, `pnpm test:financial`, `pnpm test:e2e` и проверку восстановления.
+В отчёт записать SHA и ссылки на успешные прогоны без пропусков обязательных
+сценариев. Реальную приёмку среды провести по разделам A–D на этапе 5
+[плана запуска](https://github.com/Timmmm69/watch/issues/18).
+
 Скопировать [пример approval](../ops/scripts/production-approval.example.json)
-в защищённый файл вне git. `schemaVersion=2`, `operatingModel.inventoryProvider=native`,
-`orderFlow=DROPSHIPPER_MARKUP`, `recipientTelegramRequired=false`, `ownerReceives=R`,
-`remuneration=R_MINUS_D`. `termsCoverRecipientData=true` — только после реального
-review документов по участникам и данным получателя. Старый/другой режим не принимается.
+в защищённый файл вне git. Для native-склада действующий формат использует
+`schemaVersion=3`, `operatingModel.inventoryProvider=native`,
+`orderFlow=REFERRAL_BUYER_FIXED`, `recipientTelegramRequired=false`,
+`ownerReceives=RETAIL` и `remuneration=FIXED_SKU`. Эти значения проверяются
+при запуске. Канал заказа определяется при покупке по §33. Указать
+`termsCoverRecipientData=true` после проверки документов по участникам и данным получателя.
 
 Не менять accepted/approved/passed на true без соответствующего подтверждения.
-`acceptance.inventoryLive` доказывает пересчёт, preview/apply и сверку SKU/C/D/фото
-с внутренним складом. Обязательный `nativeWorkflow` — свежая приёмка T46–T52.
+`acceptance.inventoryLive` подтверждает физический пересчёт и сверку SKU, фото,
+закупки, цен и остатков. К `nativeWorkflow` приложить свежую приёмку всех трёх
+каналов по разделу C для этого релиза.
 Сохраняются T39–T44, migrations, financial, telegramDevice, encryptedBackupRestore,
 externalNetwork, noDeadLinks/noKnownP0P1. Google outage native-режиму не требуется.
 
@@ -82,8 +91,9 @@ approval. Не обходите entrypoint/dependencies и не меняйте C
   recovery ключа и доставка alerts. Placeholders отсутствуют.
 - [ ] Утверждены Admin Telegram IDs, bot/domain, SUPPORT_CONTACT, SLA,
   явный ORDER_HOLD_DAYS (базовое значение 14) и минимум выплаты BYN.
-- [ ] Reviewed Partner/Sales Terms и Privacy отражают владельца, дропа, получателя
-  без Telegram, передачу PII, R−D, ручные деньги/возмещение, hold и возвраты.
+- [ ] Reviewed Partner/Sales Terms и Privacy отражают прямую продажу, создание
+  заказа партнёром, фиксированную реферальную комиссию, передачу PII получателя
+  без Telegram, ручные деньги и возмещение, hold и возвраты.
   UUID/version/hash/effectiveAt совпадают с bootstrap.
 - [ ] PII policy внутри WATCH_BOOTSTRAP_DIR, hash точных UTF-8 bytes совпадает;
   retention/manual redaction и права утверждены. Автоудаление не придумано.
@@ -92,8 +102,8 @@ approval. Не обходите entrypoint/dependencies и не меняйте C
 
 ## B. Первый склад и переход
 
-- [ ] Заполнена [Инвентаризация](https://docs.google.com/spreadsheets/d/1q5PxNK1_i5FgcpemI3wwRmCwZsww_iMM3j1WIJwVBz4/edit).
-  Закупка — всего за строку; D — за единицу. Нет «Места хранения».
+- [ ] Физический пересчёт зафиксирован. Открывающий остаток внесён через
+  [админку](owner-catalog-stock.md) либо проверенный [импорт](initial-import-t52.md).
 - [ ] Реальные количества/C/D/фото сверены; неизвестная C не заменена нулём.
   SKU устойчивы, работающие карточки не перезаписаны.
 - [ ] Existing DB: encrypted backup, остановка старых writers, разбор ACTIVE
@@ -103,20 +113,29 @@ approval. Не обходите entrypoint/dependencies и не меняйте C
   через разрешённый закрытый доступ → `deploy.mjs upgrade` после решения раздела D.
   [Инструкция](initial-import-t52.md). Prepare не запускает writers/proxy;
   обычная readiness до выбора native authority остаётся закрытой.
-- [ ] Повтор apply не прибавил товар; SKU/стоимость совпадают с актом, фотографии
+- [ ] При использовании импорта повтор apply не прибавил товар. SKU и стоимость
+  совпадают с актом, фотографии
   действительно открываются, неполные карточки остаются DRAFT.
 
 ## C. Реальный smoke разрешённой среды
 
 - [ ] Telegram на согласованных устройствах: /start, /help, свежий login/relaunch,
   back, каталог/фото/материалы, актуальные Terms, Session/CSRF и запреты ролей.
-- [ ] Дроп создал свой заказ с R>=D и получателем без аккаунта; чужая R/PII и C
-  недоступны, изменение D потребовало повторного подтверждения.
+- [ ] `DIRECT` — покупатель оформил заказ по розничной цене P. Заказ и его
+  денежные записи не создают партнёрского вознаграждения.
+- [ ] `PARTNER` — партнёр оформил заказ с R ≥ D для получателя без Telegram.
+  Изменение D запросило повторное подтверждение. Вознаграждение равно (R − D)
+  за штуку. Данные получателя доступны создавшему заказ партнёру и оператору.
+- [ ] `REFERRAL` — покупатель явно принял подписанное предложение и оформил
+  заказ по той же цене P. Сумма комиссии за штуку сохранена в заказе, партнёр
+  видит продажу без телефона и адреса покупателя. Повтор ссылки и смена источника
+  корзины проверены, отозванное предложение блокирует оформление.
 - [ ] Последний экземпляр/два заказа, cancel против ship, повторы checkout/ship/
   receipts/inspection/payout дали один эффект.
-- [ ] Резерв → фактическое получение R → SHIPPED (одно списание) → DELIVERED →
-  исходный hold → release R−D → REQUESTED → внешний перевод → PAID.
-  Неоплаченная доставка не высвободила наценку; CONFIRMED не означает оплату.
+- [ ] Для каждого канала сверены резерв, фактическое получение суммы заказа,
+  однократное списание при отправке и доставка. Для `PARTNER` и `REFERRAL`
+  сверены удержание и высвобождение вознаграждения, заявка на выплату и запись
+  о результате. Неоплаченная доставка не высвобождает вознаграждение.
 - [ ] Частичный Return и отдельный refund; только пригодная приёмка добавила склад
   один раз; непригодная C осталась потерей. Копейки распределены точно.
   Поздний Return после PAID дописал долг, прежняя выплата сохранена.
@@ -135,5 +154,5 @@ approval. Не обходите entrypoint/dependencies и не меняйте C
 - [ ] Ответственный сверил A–C, exact SHA/config/hashes и реальные proof.
 - [ ] Владелец отдельно разрешил открытие продаж; решение и evidence сохранены.
 
-Пустой пункт сохраняет BLOCKED. Эта работа не открывает traffic и не разрешает
-реальные переводы. [Недостающие входы и действия](release-t52.md).
+До открытия продаж закрыть все применимые пункты. Результаты и оставшиеся
+внешние проверки фиксировать в [плане запуска](https://github.com/Timmmm69/watch/issues/18).
