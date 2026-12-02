@@ -15,7 +15,7 @@ CREATE INDEX product_fulfillment_stock_owner ON product_fulfillment_roles(stock_
 
 -- NULL in an operating role means the shop. Attribution retains its original meaning.
 CREATE TABLE order_role_snapshots (
-  order_id uuid PRIMARY KEY REFERENCES orders(id) ON DELETE RESTRICT,
+  order_id uuid PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
   introduced_by_partner_id uuid REFERENCES partners(id) ON DELETE RESTRICT,
   stock_owner_partner_id uuid REFERENCES partners(id) ON DELETE RESTRICT,
   fulfiller_partner_id uuid REFERENCES partners(id) ON DELETE RESTRICT,
@@ -39,6 +39,11 @@ SELECT id, partner_id_snapshot FROM orders;
 
 CREATE FUNCTION immutable_fulfillment_roles() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  IF TG_OP='DELETE' AND TG_TABLE_NAME='order_role_snapshots' THEN
+    IF NOT EXISTS (SELECT 1 FROM orders WHERE id=OLD.order_id) THEN
+      RETURN OLD;
+    END IF;
+  END IF;
   RAISE EXCEPTION 'Order fulfillment roles and shares are immutable' USING ERRCODE = '23514';
 END;
 $$;

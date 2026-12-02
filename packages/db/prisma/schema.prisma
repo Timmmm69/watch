@@ -1033,7 +1033,7 @@ model OrderRoleSnapshot {
   fulfillerPartnerId String? @map("fulfiller_partner_id") @db.Uuid
   paymentRecipientPartnerId String? @map("payment_recipient_partner_id") @db.Uuid
   returnReceiverPartnerId String? @map("return_receiver_partner_id") @db.Uuid
-  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
   introducedBy Partner? @relation("RoleIntroducedBy", fields: [introducedByPartnerId], references: [id], onDelete: Restrict)
   stockOwner Partner? @relation("RoleStockOwner", fields: [stockOwnerPartnerId], references: [id], onDelete: Restrict)
   fulfiller Partner? @relation("RoleFulfiller", fields: [fulfillerPartnerId], references: [id], onDelete: Restrict)

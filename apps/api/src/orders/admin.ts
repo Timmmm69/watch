@@ -78,11 +78,20 @@ export class AdminOrderService {
     if (!row) throw new OrderTransitionError("NOT_FOUND");
     const roles = await readOrderRoles(this.pool, id);
     const managedByPartner = !!roles?.fulfillerPartnerId;
-    const fulfillment = managedByPartner ? null : (await this.pool.query(`SELECT recipient_name AS "recipientName",phone,address,comment,redacted_at AS "redactedAt"
-      FROM order_fulfillment_details WHERE order_id=$1 AND ($2::boolean=false OR redacted_at IS NULL
-        AND (EXISTS(SELECT 1 FROM returns r WHERE r.order_id=$1 AND r.status='REQUESTED') OR
-          EXISTS(SELECT 1 FROM orders o WHERE o.id=$1 AND o.status IN ('PLACED','CONFIRMED','FULFILLING','READY_FOR_PICKUP','SHIPPED'))))`,
-    [id, !!roles?.stockOwnerPartnerId])).rows[0] ?? null;
+    const partnerStock = !!roles?.stockOwnerPartnerId;
+    const inFulfillment = ["PLACED", "CONFIRMED", "FULFILLING", "READY_FOR_PICKUP", "SHIPPED"].includes(row.status);
+    const requestedReturn = partnerStock && !managedByPartner && !inFulfillment &&
+      (await this.pool.query("SELECT 1 FROM returns WHERE order_id=$1 AND status='REQUESTED' LIMIT 1", [id])).rowCount === 1;
+    const canSeeContact = !managedByPartner && (!partnerStock || inFulfillment || requestedReturn);
+    let fulfillment = canSeeContact ? (await this.pool.query(`SELECT recipient_name AS "recipientName",phone,address,comment,redacted_at AS "redactedAt"
+      FROM order_fulfillment_details WHERE order_id=$1`, [id])).rows[0] ?? null : null;
+    if (partnerStock && fulfillment) {
+      const contact = fulfillment;
+      fulfillment = contact.redactedAt ? null : {
+        ...contact, phone: row.pickup_point && !requestedReturn ? null : contact.phone,
+        address: inFulfillment ? contact.address : null, comment: inFulfillment ? contact.comment : null
+      };
+    }
     const items = (await this.pool.query(`SELECT id,variant_id AS "variantId",sku_snapshot AS sku,title_snapshot AS title,
       attributes_snapshot AS attributes,quantity,unit_price_minor AS "unitPriceMinor",line_total_minor AS "lineTotalMinor",
       partner_commission_unit_snapshot_minor AS "partnerCommissionUnitMinor",supplier_settlement_unit_snapshot_minor AS "supplierSettlementUnitMinor",
