@@ -135,7 +135,7 @@ export function AdminCatalogScreen({ csrfToken, shop }: { csrfToken: string; sho
                 });
               }}
             >
-              <h2 className="text-xl">Новые часы</h2>
+              <h2 className="text-xl">{shop ? "Новый товар" : "Новые часы"}</h2>
               <p className="text-muted">
                 Сохраним черновик. Фотографии можно добавить на следующем шаге.
               </p>
@@ -149,7 +149,7 @@ export function AdminCatalogScreen({ csrfToken, shop }: { csrfToken: string; sho
                     name="title"
                     required
                     maxLength={200}
-                    placeholder="Например, Casio Vintage A168"
+                    placeholder={shop ? "Название для витрины" : "Например, Casio Vintage A168"}
                   />
                 </Field>
                 <Field label="Бренд">

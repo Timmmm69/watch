@@ -364,7 +364,7 @@ export function AdminProductScreen({
                 className={inputClass}
                 maxLength={120}
                 value={draft.brand}
-                placeholder="Например, Casio"
+                placeholder={shop ? "Название бренда" : "Например, Casio"}
                 onChange={(e) => setDraft({ ...draft, brand: e.target.value })}
               />
             </Field>
@@ -373,7 +373,7 @@ export function AdminProductScreen({
                 className={`${inputClass} min-h-32`}
                 maxLength={20000}
                 value={draft.description}
-                placeholder="Модель, механизм, размер, особенности и комплектация"
+                placeholder={shop ? "Размер, материалы и комплектация" : "Модель, механизм, размер, особенности и комплектация"}
                 onChange={(e) =>
                   setDraft({ ...draft, description: e.target.value })
                 }

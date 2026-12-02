@@ -194,7 +194,7 @@ export class NativeInventoryService {
     await client.query("SELECT pg_advisory_xact_lock($1,$2)",[...INVENTORY_SYNC_LOCK]);
     await client.query("SELECT pg_advisory_xact_lock($1,$2)",[...INVENTORY_CUTOVER_LOCK]);
     await client.query(`INSERT INTO inventory_authority(singleton_id,mode,actor_user_id,reason)
-      VALUES(1,'native',$1,$2) ON CONFLICT DO NOTHING`,[op.actorUserId,op.reason]);
+      SELECT 1,'native',$1::uuid,$2 WHERE NOT EXISTS (SELECT 1 FROM inventory_authority)`,[op.actorUserId,op.reason]);
   }
 
   /** Stock part of pre-shipment cancellation. Caller has already locked the

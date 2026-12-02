@@ -219,6 +219,10 @@ describe.skipIf(!disposableUrl())("versioned retail profile against disposable P
     }
     expect((await transition(order.id, "SHIPPED")).statusCode).toBe(409);
     expect(await stock()).toEqual({ native_on_hand: 1, native_reserved_quantity: 1 });
+    const authority = (await pool.query("SELECT * FROM inventory_authority")).rows;
+    await send("/api/v1/admin/shop/products", { operationKey: randomUUID(), title: "Следующий товар", initialQuantity: 0 });
+    expect((await pool.query("SELECT * FROM inventory_authority")).rows).toEqual(authority);
+    expect(await stock()).toEqual({ native_on_hand: 1, native_reserved_quantity: 1 });
     const detail = await local.inject({ url: `/api/v1/orders/${order.publicNumber}`, headers: customer.headers });
     expect(detail.json()).toMatchObject({ status: "READY_FOR_PICKUP", pickupPoint: point, fulfillment: { address: null } });
     const event = (await pool.query(`SELECT id,type,aggregate_type AS "aggregateType",aggregate_id AS "aggregateId",
