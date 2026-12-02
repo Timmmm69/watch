@@ -67,7 +67,8 @@ type Line = { id: string; variant_id: string; quantity: number; dropship_unit_pr
   returned: string; inspected: string; recovered: string; has_unknown_recovery: boolean; requested: boolean };
 
 export class OwnerAnalyticsService {
-  constructor(private readonly pool: Pool, private readonly currency: string, private readonly overdueSeconds?: number) {}
+  constructor(private readonly pool: Pool, private readonly currency: string, private readonly overdueSeconds?: number,
+    private readonly timezone = "Europe/Minsk", private readonly configurableShop = false) {}
 
   private async snapshot<T>(read: (client: PoolClient) => Promise<T>) {
     const client = await this.pool.connect();
@@ -90,6 +91,14 @@ export class OwnerAnalyticsService {
 
   report(query: AnalyticsQuery): Promise<OwnerReport> {
     return this.snapshot(async client => {
+      const profile = this.configurableShop
+        ? (await client.query<{ currency: string; timezone: string }>("SELECT currency,timezone FROM shop_settings WHERE singleton_id=1")).rows[0]
+        : undefined;
+      const currencies = this.configurableShop
+        ? (await client.query<{ currency: string }>("SELECT currency FROM shop_currencies ORDER BY currency")).rows.map((row) => row.currency)
+        : [this.currency];
+      const currency = query.currency ?? profile?.currency ?? this.currency;
+      const period = [query.from, query.to, currency];
       const asOf = (await client.query("SELECT now() AS now")).rows[0].now as Date;
       const counts = (Object.keys(workSelects) as OwnerQueue[]).map(key =>
         `(SELECT count(*) FROM (${workSelects[key]}) queue_rows)::int AS "${key}"`).join(",");
@@ -99,7 +108,7 @@ export class OwnerAnalyticsService {
         review.reviewed_total_minor,review.expense_entry_count FROM orders o
         LEFT JOIN LATERAL(SELECT sum(amount_minor) AS total,count(*) AS entries FROM order_direct_expenses WHERE order_id=o.id) e ON true
         LEFT JOIN LATERAL(SELECT * FROM order_expense_reviews WHERE order_id=o.id ORDER BY created_at DESC,id DESC LIMIT 1) review ON true
-        WHERE o.created_at >= $1::timestamptz AND o.created_at < $2::timestamptz ORDER BY o.created_at,o.id`, [query.from,query.to])).rows;
+        WHERE o.currency=$3 AND o.created_at >= $1::timestamptz AND o.created_at < $2::timestamptz ORDER BY o.created_at,o.id`, period)).rows;
       const lines = (await client.query<Line & { order_id: string }>(`SELECT i.*,i.unit_price_minor AS customer_unit_price_minor,
         i.unit_price_minor-CASE WHEN o.commission_eligible_snapshot THEN i.partner_commission_unit_snapshot_minor ELSE 0 END AS dropship_unit_price_minor,
         COALESCE((SELECT sum(ri.quantity) FROM return_items ri JOIN returns r ON r.id=ri.return_id
@@ -112,8 +121,8 @@ export class OwnerAnalyticsService {
           bool_or(m.saleable_quantity>0 AND m.saleable_cost_minor IS NULL) AS unknown
           FROM inventory_movements m JOIN return_items ri ON ri.id=m.return_item_id
           WHERE ri.order_item_id=i.id AND m.kind IN ('RETURN_INSPECTION','SHIPMENT_LOSS')) m ON true
-        WHERE order_uses_native_inventory(o.id) AND o.created_at >= $1::timestamptz AND o.created_at < $2::timestamptz
-        ORDER BY i.order_id,i.id`, [query.from,query.to])).rows;
+        WHERE o.currency=$3 AND order_uses_native_inventory(o.id) AND o.created_at >= $1::timestamptz AND o.created_at < $2::timestamptz
+        ORDER BY i.order_id,i.id`, period)).rows;
       const stock = (await client.query(`${workFacts} SELECT id,product_id,sku,title,native_on_hand,native_initialization_id,
         reserved::text,GREATEST(0,native_on_hand-reserved-safety_buffer)::text AS sellable FROM stock`, [])).rows;
       const skus = new Map<string, OwnerReport["skus"][number]>(stock.map(s => [s.id, { variantId:s.id,productId:s.product_id,
@@ -124,19 +133,22 @@ export class OwnerAnalyticsService {
         CASE WHEN u.username IS NOT NULL THEN '@'||u.username END) AS name
         FROM partners p JOIN users u ON u.id=p.user_id ORDER BY p.id`)).rows;
       for (const p of partners) drops.set(p.id,{ ...result(),partnerId:p.id,name:p.name,obligations:obligations() });
-      const ledger = (await client.query(`SELECT partner_id,
-        COALESCE(sum(amount_minor) FILTER(WHERE bucket='PENDING'),0)::text AS pending,
-        COALESCE(sum(amount_minor) FILTER(WHERE bucket='AVAILABLE'),0)::text AS available FROM ledger_entries GROUP BY partner_id`)).rows;
+      const ledger = (await client.query(`SELECT l.partner_id,
+        COALESCE(sum(l.amount_minor) FILTER(WHERE l.bucket='PENDING'),0)::text AS pending,
+        COALESCE(sum(l.amount_minor) FILTER(WHERE l.bucket='AVAILABLE'),0)::text AS available
+        FROM ledger_entries l LEFT JOIN commissions c ON c.id=l.commission_id
+        LEFT JOIN orders o ON o.id=c.order_id LEFT JOIN payouts p ON p.id=l.payout_id
+        WHERE COALESCE(o.currency,p.currency)=$1 GROUP BY l.partner_id`, [currency])).rows;
       for (const l of ledger) { const d=drops.get(l.partner_id); if (d) { d.obligations.pendingMinor=Number(l.pending);
         d.obligations.availableMinor=Math.max(0,Number(l.available)); d.obligations.debtMinor=Math.max(0,-Number(l.available)); } }
       const payouts = (await client.query(`SELECT partner_id,
         COALESCE(sum(amount_minor) FILTER(WHERE status='REQUESTED'),0)::text AS locked,
-        COALESCE(sum(amount_minor) FILTER(WHERE status='PAID'),0)::text AS paid FROM payouts GROUP BY partner_id`)).rows;
+        COALESCE(sum(amount_minor) FILTER(WHERE status='PAID'),0)::text AS paid FROM payouts WHERE currency=$1 GROUP BY partner_id`, [currency])).rows;
       for (const p of payouts) { const d=drops.get(p.partner_id); if (d) { d.obligations.lockedMinor=Number(p.locked); d.obligations.paidMinor=Number(p.paid); } }
       // Reuse the T50 payable gate, including old debt and a late Return/payment correction.
-      const candidates = (await client.query(`SELECT c.id,c.partner_id FROM commissions c WHERE c.state='EARNED'
+      const candidates = (await client.query(`SELECT c.id,c.partner_id FROM commissions c JOIN orders o ON o.id=c.order_id WHERE o.currency=$1 AND c.state='EARNED'
         AND c.gross_amount_minor-c.reversed_amount_minor>COALESCE((SELECT sum(a.amount_minor) FROM payout_allocations a
-          JOIN payouts p ON p.id=a.payout_id WHERE a.commission_id=c.id AND p.status IN ('REQUESTED','PAID')),0)`)).rows;
+          JOIN payouts p ON p.id=a.payout_id WHERE a.commission_id=c.id AND p.status IN ('REQUESTED','PAID')),0)`, [currency])).rows;
       for (const c of candidates) if (!await commissionPayable(client,c.id,asOf)) drops.get(c.partner_id)!.obligations.payoutBlocked=true;
       const cohort=result(), details: OwnerReport["orders"]=[];
       const byOrder = new Map<string,Line[]>();
@@ -207,13 +219,13 @@ export class OwnerAnalyticsService {
       const flow=(await client.query(`SELECT count(*)::int AS orders,COALESCE(sum((SELECT sum(i.quantity-COALESCE((
         SELECT sum(ri.quantity) FROM return_items ri JOIN returns r ON r.id=ri.return_id WHERE ri.order_item_id=i.id
           AND r.status='COMPLETED' AND r.updated_at<=o.delivered_at),0)) FROM order_items i WHERE i.order_id=o.id)),0)::text AS units
-        FROM orders o WHERE order_uses_native_inventory(o.id) AND o.delivered_at >= $1::timestamptz AND o.delivered_at < $2::timestamptz`,[query.from,query.to])).rows[0];
+        FROM orders o WHERE o.currency=$3 AND order_uses_native_inventory(o.id) AND o.delivered_at >= $1::timestamptz AND o.delivered_at < $2::timestamptz`,period)).rows[0];
       const cash=(await client.query(`SELECT COALESCE(sum(m.amount_minor) FILTER(WHERE m.kind='RECEIPT'),0)::text AS receipts,
         COALESCE(-sum(m.amount_minor) FILTER(WHERE m.kind='REFUND'),0)::text AS refunds,
         COALESCE(sum(m.amount_minor) FILTER(WHERE m.kind='CORRECTION'),0)::text AS corrections,COALESCE(sum(m.amount_minor),0)::text AS net
         FROM order_money_entries m JOIN orders o ON o.id=m.order_id WHERE order_uses_native_inventory(o.id)
-        AND m.occurred_at >= $1::timestamptz AND m.occurred_at < $2::timestamptz`,[query.from,query.to])).rows[0];
-      return ownerReportSchema.parse({ ...query,timezone:'Europe/Minsk',currency:this.currency,asOf:asOf.toISOString(),
+        AND o.currency=$3 AND m.occurred_at >= $1::timestamptz AND m.occurred_at < $2::timestamptz`,period)).rows[0];
+      return ownerReportSchema.parse({ ...query,timezone:profile?.timezone ?? this.timezone,currency,currencies,asOf:asOf.toISOString(),
         legacyOrdersExcluded:orders.filter(o=>!usesNativeInventory(o)).length,queues,overdueConfigured:this.overdueSeconds!==undefined,
         cohort,obligations:totals,deliveries:{orders:flow.orders,units:Number(flow.units)},
         cash:{receiptsMinor:Number(cash.receipts),refundsMinor:Number(cash.refunds),correctionsMinor:Number(cash.corrections),netMinor:Number(cash.net)},

@@ -6,6 +6,7 @@ import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } fro
 import type { Pool, PoolClient } from "pg";
 import { CatalogNotFoundError, CatalogValidationError } from "./catalog.js";
 import { assertActiveProductInvariant, databaseAssetChecks } from "./invariant.js";
+import { shopPartnersEnabled } from "../shop/settings.js";
 
 export type AssetPurpose = "STOREFRONT" | "PARTNER_CONTENT";
 export type AssetType = "IMAGE" | "VIDEO" | "TEXT";
@@ -67,7 +68,13 @@ export class StorageUnavailableError extends Error {
 }
 
 export class AssetService {
-  constructor(private readonly pool: Pool, private readonly storage: ObjectStorage, private readonly transactionClient?: PoolClient) {}
+  constructor(private readonly pool: Pool, private readonly storage: ObjectStorage, private readonly transactionClient?: PoolClient,
+    private readonly configurableShop = false) {}
+
+  private async verifyActiveProduct(client: PoolClient, productId: string): Promise<void> {
+    const requiresPartnerPrice = !this.configurableShop || await shopPartnersEnabled(client);
+    await assertActiveProductInvariant(client, productId, databaseAssetChecks, requiresPartnerPrice);
+  }
 
   private async transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
     if (this.transactionClient) return fn(this.transactionClient);
@@ -127,7 +134,7 @@ export class AssetService {
          VALUES ($1, $2, $3, 'TEXT', $4, $5) RETURNING *`,
         [randomUUID(), productId, input.variantId ?? null, input.purpose, input.text]
       );
-      await assertActiveProductInvariant(client, productId, databaseAssetChecks);
+      await this.verifyActiveProduct(client, productId);
       await this.audit(client, actorUserId, "PRODUCT_ASSET_CREATED", result.rows[0]!.id);
       return project(result.rows[0]!);
     });
@@ -159,7 +166,7 @@ export class AssetService {
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
           [randomUUID(), productId, input.variantId, input.type, input.purpose, key, input.mimeType, input.sizeBytes]
         );
-        await assertActiveProductInvariant(client, productId, databaseAssetChecks);
+        await this.verifyActiveProduct(client, productId);
         await this.audit(client, actorUserId, "PRODUCT_ASSET_CREATED", result.rows[0]!.id);
         const asset = project(result.rows[0]!);
         if (input.operationKey) await rememberOperation(client, input.operationKey, actorUserId, "MEDIA", identity, asset);
@@ -189,7 +196,7 @@ export class AssetService {
         [assetId, input.status ?? row.status, input.purpose ?? row.purpose,
           input.sortOrder ?? row.sort_order, input.text ?? row.text_content]
       );
-      await assertActiveProductInvariant(client, productId, databaseAssetChecks);
+      await this.verifyActiveProduct(client, productId);
       await this.audit(client, actorUserId, "PRODUCT_ASSET_UPDATED", assetId);
       return project(result.rows[0]!);
     });

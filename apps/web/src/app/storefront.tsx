@@ -27,10 +27,11 @@ const reasonLabel = (reason: PartnerViewReason) => reason === "PARTNER_BLOCKED" 
 const price = (minor: number | null, currency: string) => minor === null ? "Цена уточняется" :
   new Intl.NumberFormat("ru-BY", { style: "currency", currency }).format(minor / 100);
 
-export function Storefront({ name, csrfToken, partner, partnerTermsReacceptRequired, nativeCommerce = false, supportContact }: {
+export function Storefront({ name, csrfToken, partner, partnerTermsReacceptRequired, nativeCommerce = false, supportContact, shop }: {
   name: string; csrfToken: string; partner: { id: string; status: "ACTIVE" | "BLOCKED" } | null;
   partnerTermsReacceptRequired: boolean;
   nativeCommerce?: boolean; supportContact?: string;
+  shop?: import("@watch/contracts").ShopPresentation | undefined;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -141,7 +142,7 @@ export function Storefront({ name, csrfToken, partner, partnerTermsReacceptRequi
   };
 
   return <main className="app-shell min-h-dvh bg-canvas text-ink"><div className="mx-auto max-w-5xl">
-    <header className="shop-header mb-4 flex flex-wrap items-center justify-between gap-3"><h1>Watch</h1>
+    <header className="shop-header mb-4 flex flex-wrap items-center justify-between gap-3"><h1>{shop?.shopName ?? "Watch"}</h1>
       <span className="min-w-0 break-words text-sm text-muted">Здравствуйте, {name}</span></header>
     <nav className="mb-5 flex flex-wrap gap-4">
       {!partnerMode && <Link className="min-h-11 underline" href="/orders">Мои заказы</Link>}
@@ -151,7 +152,7 @@ export function Storefront({ name, csrfToken, partner, partnerTermsReacceptRequi
     </nav>
     {!partnerMode && !detail && <CartIndicator csrfToken={csrfToken} />}
     {partner && <Link className="min-h-11 underline" href={partnerMode ? "/shop" : "/shop?mode=partner"}>{partnerMode ? "Покупать для себя" : "Рабочий режим продавца"}</Link>}
-    {!partnerMode && !detail && <p className="mb-5 text-ink-secondary">Выберите часы и оформите покупку в корзине. Вопросы по товару и доставке можно задать магазину.</p>}
+    {!partnerMode && !detail && <p className="mb-5 text-ink-secondary">{shop ? "Выберите товар и оформите покупку в корзине. Вопросы по заказу можно задать магазину." : "Выберите часы и оформите покупку в корзине. Вопросы по товару и доставке можно задать магазину."}</p>}
     {!partnerMode && new URLSearchParams(typeof window === "undefined" ? "" : window.location.search).get("referral") === "unavailable" && <p role="status" className="mb-5 text-warning">Ссылка недоступна. Можно купить напрямую.</p>}
     {partner?.status === "BLOCKED" && <p role="status" className="mb-5 text-warning">Новые заказы и заявки на выплату недоступны. Каталог и история доступны для просмотра.</p>}
     {partnerMode && partner && !detail && <section className="app-panel mb-6" aria-label="Партнёрская ссылка">
@@ -217,7 +218,7 @@ export function Storefront({ name, csrfToken, partner, partnerTermsReacceptRequi
           : <p>{detail.partnerView?.readOnlyReason === "PARTNER_BLOCKED" ? "Новые заказы недоступны. Обратитесь в поддержку." : partnerTermsReacceptRequired || detail.partnerView?.readOnlyReason === "TERMS_REACCEPT_REQUIRED" ? "Примите текущие условия в кабинете." : "Оформление недоступно."}</p>}
       </div>)}</section>}
     </section> : <>
-      <h2 className="mb-4 text-2xl font-bold tracking-tight">Каталог часов</h2>
+      <h2 className="mb-4 text-2xl font-bold tracking-tight">{shop?.catalogLabel ?? "Каталог часов"}</h2>
       <form onSubmit={apply} className="shop-search mb-5 flex gap-2"><label className="sr-only" htmlFor="shop-search">Поиск товаров</label>
         <input id="shop-search" value={draft.q} onChange={(e) => setDraft({ ...draft, q: e.target.value })}
           placeholder="Поиск товаров" maxLength={100} className="app-input min-h-11 min-w-0 flex-1" />
@@ -259,7 +260,7 @@ export function Storefront({ name, csrfToken, partner, partnerTermsReacceptRequi
         return <button key={product.id} type="button" onClick={() => void open(product.slug)}
           className="shop-product min-h-11 overflow-hidden text-left">
           {cover?.mediaUrl ? <img src={cover.mediaUrl} alt={product.title} className="shop-product-media aspect-square w-full object-cover" />
-            : <div className="shop-product-media flex aspect-square items-center justify-center text-muted">Watch</div>}
+            : <div className="shop-product-media flex aspect-square items-center justify-center text-muted">{shop?.shopName ?? "Watch"}</div>}
           <div className="p-5"><h2 className="text-lg font-bold">{product.title}</h2>
             {product.brand && <p className="mt-1 text-sm text-muted">{product.brand}</p>}
             <p className="shop-product-price mt-4">{partnerMode ? "Розничная цена — от " : "От "}{price(product.priceFromMinor, product.currency)}</p>

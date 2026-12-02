@@ -18,6 +18,8 @@ import { AdminInventoryScreen } from "./admin-inventory-client";
 import { AdminPartnersScreen } from "./admin-partners-client";
 import { AdminCatalogScreen } from "./admin-catalog-client";
 import { AdminProductScreen } from "./admin-product-client";
+import { AdminShopSettings } from "./admin-shop-settings";
+import type { ShopPresentation } from "@watch/contracts";
 
 interface AuthResponse {
   nativeCommerce?: boolean;
@@ -27,6 +29,8 @@ interface AuthResponse {
   partnerTermsReacceptRequired?: boolean;
   csrfToken: string;
   isAdmin?: boolean;
+  isOwner?: boolean;
+  shop?: ShopPresentation;
   launchTarget?: string;
 }
 
@@ -40,7 +44,7 @@ declare global {
   }
 }
 
-export function MiniAppBootstrap({ screen = "shop", orderId, returnId, payoutId, publicNumber, partnerId, productId }: { screen?: "shop" | "partner" | "onboarding" | "cart" | "checkout" | "orders" | "partnerOrders" | "adminCatalog" | "adminProduct" | "adminPartners" | "adminInventory" | "adminOrders" | "adminReturns" | "adminPayouts" | "adminDashboard" | "adminAnalytics" | "earnings" | "payouts"; orderId?: string; returnId?: string; payoutId?: string; publicNumber?: string; partnerId?: string; productId?: string }) {
+export function MiniAppBootstrap({ screen = "shop", orderId, returnId, payoutId, publicNumber, partnerId, productId }: { screen?: "shop" | "partner" | "onboarding" | "cart" | "checkout" | "orders" | "partnerOrders" | "adminCatalog" | "adminProduct" | "adminPartners" | "adminInventory" | "adminOrders" | "adminReturns" | "adminPayouts" | "adminDashboard" | "adminAnalytics" | "adminSettings" | "earnings" | "payouts"; orderId?: string; returnId?: string; payoutId?: string; publicNumber?: string; partnerId?: string; productId?: string }) {
   const router = useRouter();
   const started = useRef(false);
   const [state, setState] = useState<{ auth?: AuthResponse; error?: string }>({});
@@ -69,7 +73,7 @@ export function MiniAppBootstrap({ screen = "shop", orderId, returnId, payoutId,
       // Only a signed launch with a referral/offer query may redirect the buyer.
       // A session refresh's default `/shop` must preserve the current screen.
       const explicitShopTarget = Boolean(initData && result.launchTarget?.startsWith("/shop?"));
-      const target = explicitShopTarget ? result.launchTarget! : result.partner ? "/partner" : "/shop";
+      const target = explicitShopTarget ? result.launchTarget! : result.partner && result.shop?.partnersEnabled !== false ? "/partner" : "/shop";
       if ((!launchNavigationHandled && explicitShopTarget) || window.location.pathname === "/") {
         launchNavigationHandled = true;
         if (target.startsWith("/shop") && screen === "shop") window.history.replaceState(null, "", target);
@@ -100,12 +104,15 @@ export function MiniAppBootstrap({ screen = "shop", orderId, returnId, payoutId,
   if (state.auth && screen === "adminInventory") return state.auth.isAdmin
     ? <AdminInventoryScreen csrfToken={state.auth.csrfToken} />
     : <main className="app-shell min-h-dvh bg-canvas text-ink"><p role="alert">Этот раздел доступен только администратору.</p><a href="/shop">В каталог</a></main>;
+  if (state.auth && screen === "adminSettings") return state.auth.isOwner
+    ? <AdminShopSettings csrfToken={state.auth.csrfToken} />
+    : <main className="app-shell min-h-dvh bg-canvas text-ink"><p role="alert">Настройки доступны только владельцу магазина.</p><a href="/shop">В каталог</a></main>;
   if (state.auth && (screen === "adminCatalog" || screen === "adminProduct")) return state.auth.isAdmin
-    ? screen === "adminProduct" && productId ? <AdminProductScreen key={productId} csrfToken={state.auth.csrfToken} productId={productId} /> : <AdminCatalogScreen csrfToken={state.auth.csrfToken} />
+    ? screen === "adminProduct" && productId ? <AdminProductScreen key={productId} csrfToken={state.auth.csrfToken} productId={productId} shop={state.auth.shop} /> : <AdminCatalogScreen csrfToken={state.auth.csrfToken} shop={state.auth.shop} />
     : <main className="app-shell min-h-dvh bg-canvas text-ink"><p role="alert">Этот раздел доступен только администратору.</p><a href="/shop">В каталог</a></main>;
 
   if (state.auth && (screen === "adminDashboard" || screen === "adminAnalytics")) return state.auth.isAdmin
-    ? state.auth.nativeCommerce ? <OwnerAnalyticsScreen dashboard={screen === "adminDashboard"} /> : <AdminAnalyticsScreen dashboard={screen === "adminDashboard"} />
+    ? state.auth.nativeCommerce ? <OwnerAnalyticsScreen dashboard={screen === "adminDashboard"} canConfigure={state.auth.isOwner} shop={state.auth.shop} /> : <AdminAnalyticsScreen dashboard={screen === "adminDashboard"} />
     : <main className="app-shell min-h-dvh bg-canvas text-ink"><p role="alert">Этот раздел доступен только администратору.</p><a href="/shop">В каталог</a></main>;
   if (state.auth && screen === "earnings") return state.auth.partner
     ? <EarningsScreen blocked={state.auth.partner.status === "BLOCKED"} />
@@ -130,7 +137,7 @@ export function MiniAppBootstrap({ screen = "shop", orderId, returnId, payoutId,
   if (state.auth && screen === "cart") return <CartScreen csrfToken={state.auth.csrfToken} />;
   if (state.auth && screen === "checkout") return <CheckoutScreen csrfToken={state.auth.csrfToken} />;
   if (state.auth) return <Storefront name={state.auth.user.firstName} csrfToken={state.auth.csrfToken}
-    supportContact={state.auth.supportContact} nativeCommerce={state.auth.nativeCommerce ?? false} partner={state.auth.partner ?? null} partnerTermsReacceptRequired={state.auth.partnerTermsReacceptRequired ?? false} />;
+    supportContact={state.auth.supportContact} nativeCommerce={state.auth.nativeCommerce ?? false} partner={state.auth.shop?.partnersEnabled === false ? null : state.auth.partner ?? null} partnerTermsReacceptRequired={state.auth.partnerTermsReacceptRequired ?? false} shop={state.auth.shop} />;
   return <main className="app-shell flex min-h-dvh items-center justify-center bg-canvas text-ink">
     <div className="app-auth text-center"><h1>Watch</h1>
       <p className="mt-4 text-muted" role={state.error ? "alert" : "status"}>{state.error ?? "Вход через Telegram…"}</p>

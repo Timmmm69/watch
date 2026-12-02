@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { lockShopSettings, shopCurrency, shopPartnersEnabled } from "../shop/settings.js";
 import {
   assertActiveProductInvariant,
   type CategoryStatus,
@@ -486,9 +487,18 @@ export class CatalogService {
     private readonly inventoryMaxAgeSeconds: number = DEFAULT_INVENTORY_MAX_AGE_SECONDS,
     private readonly transactionClient?: PoolClient,
     private readonly nativeCommerce = false,
-    private readonly partnerPricing = nativeCommerce
+    private readonly partnerPricing = nativeCommerce,
+    private readonly configurableShop = false
   ) {}
 
+  private currency(db: Pick<Pool, "query"> = this.pool): string | Promise<string> {
+    return this.configurableShop ? shopCurrency(db, this.platformCurrency) : this.platformCurrency;
+  }
+
+  private async verifyActiveProduct(client: PoolClient, productId: string): Promise<void> {
+    const requiresPartnerPrice = !this.configurableShop || await shopPartnersEnabled(client);
+    await assertActiveProductInvariant(client, productId, this.assetChecks, requiresPartnerPrice);
+  }
   async verifyCurrencyConfigured(): Promise<void> {
     const result = await this.pool.query<{ platform_currency: string }>(
       "SELECT platform_currency FROM platform_settings WHERE singleton_id = 1"
@@ -509,6 +519,7 @@ export class CatalogService {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      if (this.configurableShop) await lockShopSettings(client);
       const result = await fn(client);
       await client.query("COMMIT");
       return result;
@@ -717,7 +728,7 @@ export class CatalogService {
             updated = result.rows[0] ?? current;
           }
           for (const productId of recheck) {
-            await assertActiveProductInvariant(client, productId, this.assetChecks);
+            await this.verifyActiveProduct(client, productId);
           }
           await this.audit(client, actorUserId, "admin.category.update", "category", categoryId, {
             status: input.status ?? null
@@ -939,7 +950,7 @@ export class CatalogService {
           }
 
           if (updated.status === "ACTIVE") {
-            await assertActiveProductInvariant(client, productId, this.assetChecks);
+            await this.verifyActiveProduct(client, productId);
           }
           await this.audit(client, actorUserId, "admin.product.update", "product", productId, {
             status: input.status ?? null,
@@ -971,7 +982,7 @@ export class CatalogService {
          RETURNING *`,
         [
           randomUUID(), productId, input.sku, input.attributes ?? {}, input.priceMinor,
-          this.platformCurrency, input.partnerCommissionUnitMinor, settlement,
+          await this.currency(client), input.partnerCommissionUnitMinor, settlement,
           input.inventoryExternalKey, input.dropshipPriceMinor ?? null
         ]
       );
@@ -981,7 +992,7 @@ export class CatalogService {
         "INSERT INTO inventory_items (variant_id) VALUES ($1) RETURNING *",
         [variant.id]
       );
-      await assertActiveProductInvariant(client, product.id, this.assetChecks);
+      await this.verifyActiveProduct(client, product.id);
       await this.audit(client, actorUserId, "admin.variant.create", "variant", variant.id, {
         productId,
         sku: variant.sku
@@ -1023,8 +1034,10 @@ export class CatalogService {
       }
 
       const priceMinor = input.priceMinor ?? variant.price_minor;
-      const commissionMinor = input.partnerCommissionUnitMinor ?? variant.partner_commission_unit_minor;
-      const settlementMinor = input.supplierSettlementUnitMinor === undefined
+      const currency = input.priceMinor === undefined ? variant.currency : await this.currency(client);
+      const repricing = currency !== variant.currency;
+      const commissionMinor = repricing ? 0 : input.partnerCommissionUnitMinor ?? variant.partner_commission_unit_minor;
+      const settlementMinor = repricing ? null : input.supplierSettlementUnitMinor === undefined
         ? variant.supplier_settlement_unit_minor
         : input.supplierSettlementUnitMinor;
       if (!settlementWithinPrice(priceMinor, commissionMinor, settlementMinor)) {
@@ -1041,13 +1054,14 @@ export class CatalogService {
       };
       if (input.attributes !== undefined) apply("attributes", input.attributes);
       if (input.priceMinor !== undefined) apply("price_minor", input.priceMinor);
-      if (input.dropshipPriceMinor !== undefined) apply("dropship_price_minor", input.dropshipPriceMinor);
-      if (input.partnerCommissionUnitMinor !== undefined) {
-        apply("partner_commission_unit_minor", input.partnerCommissionUnitMinor);
+      if (repricing || input.dropshipPriceMinor !== undefined) apply("dropship_price_minor", repricing ? null : input.dropshipPriceMinor);
+      if (repricing || input.partnerCommissionUnitMinor !== undefined) {
+        apply("partner_commission_unit_minor", commissionMinor);
       }
-      if (input.supplierSettlementUnitMinor !== undefined) {
-        apply("supplier_settlement_unit_minor", input.supplierSettlementUnitMinor);
+      if (repricing || input.supplierSettlementUnitMinor !== undefined) {
+        apply("supplier_settlement_unit_minor", settlementMinor);
       }
+      if (repricing) apply("currency", currency);
       if (input.inventoryExternalKey !== undefined) apply("inventory_external_key", input.inventoryExternalKey);
       if (input.status !== undefined && input.status !== variant.status) {
         if (!canTransitionVariantStatus(variant.status, input.status)) {
@@ -1088,7 +1102,7 @@ export class CatalogService {
         );
       }
 
-      await assertActiveProductInvariant(client, product.id, this.assetChecks);
+      await this.verifyActiveProduct(client, product.id);
 
       const inventoryState = await client.query<InventoryRow>(
         "SELECT * FROM inventory_items WHERE variant_id = $1",
@@ -1122,6 +1136,7 @@ export class CatalogService {
     query: StorefrontProductsQuery,
     partnerCtx?: PartnerViewContext
   ): Promise<Paginated<StorefrontProductCard>> {
+    const currency = await this.currency();
     const priceColumn = "v.price_minor";
     const availabilitySql = variantAvailabilitySql(this.inventoryMaxAgeSeconds);
     const stockSql = this.nativeCommerce ? `CASE WHEN i.native_initialization_id IS NULL THEN 'UNKNOWN' ELSE ${availabilitySql} END` : availabilitySql;
@@ -1219,7 +1234,7 @@ export class CatalogService {
         const card: StorefrontProductCard = {
           id: row.id, title: row.title, slug: row.slug, description: row.description,
           brand: row.brand, priceFromMinor: row.price_from_minor, priceToMinor: row.price_to_minor,
-          currency: this.platformCurrency, availability: row.availability,
+          currency, availability: row.availability,
           gallery: assets.rows.filter((asset) => asset.product_id === row.id).map(mapAsset)
         };
         if (partnerCtx?.partner) {
@@ -1239,6 +1254,7 @@ export class CatalogService {
   }
 
   async getStorefrontProduct(slug: string, partnerCtx?: PartnerViewContext): Promise<StorefrontProduct> {
+    const currency = await this.currency();
     const availabilitySql = variantAvailabilitySql(this.inventoryMaxAgeSeconds);
     const stockSql = this.nativeCommerce ? `CASE WHEN i.native_initialization_id IS NULL THEN 'UNKNOWN' ELSE ${availabilitySql} END` : availabilitySql;
     const productResult = await this.pool.query<ProductRow>(
@@ -1288,7 +1304,7 @@ export class CatalogService {
       brand: product.brand,
       priceFromMinor: prices.length > 0 ? Math.min(...prices) : null,
       priceToMinor: prices.length > 0 ? Math.max(...prices) : null,
-      currency: this.platformCurrency,
+      currency,
       availability,
       gallery: assets.rows.map(mapAsset),
       categories: categories.rows.map((row) => ({

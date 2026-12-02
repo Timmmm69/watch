@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import type { ShopPresentation } from "@watch/contracts";
 import { randomUUID } from "node:crypto";
 
 interface BotConfig {
@@ -6,6 +7,7 @@ interface BotConfig {
   appBaseUrl: string;
   supportContact: string;
   nativeCommerce?: boolean;
+  shop?: ShopPresentation | undefined;
 }
 
 interface TelegramMessage {
@@ -49,9 +51,9 @@ export async function processTelegramUpdate(pool: Pool, payload: unknown, config
     FROM users u LEFT JOIN partners p ON p.user_id = u.id
     WHERE u.telegram_user_id = $1
   `, [String(from.id)])).rows[0];
-  const partner = !!user?.partner_status;
+  const partner = config.shop?.partnersEnabled !== false && !!user?.partner_status;
   const native = config.nativeCommerce ?? false;
-  const blocked = user?.partner_status === "BLOCKED";
+  const blocked = partner && user?.partner_status === "BLOCKED";
   const button = (text: string, path: string) => ({ text, web_app: { url: new URL(path, config.appBaseUrl).toString() } });
   const contact = config.supportContact.trim();
   let supportUrl: string | undefined;
@@ -75,7 +77,7 @@ export async function processTelegramUpdate(pool: Pool, payload: unknown, config
   let text = native
     ? "Здравствуйте! Выбирайте часы по розничной цене, добавляйте в корзину и оформляйте заказ. Покупка по ссылке партнёра не меняет цену."
     : "Выберите товар в магазине, добавьте его в корзину и оформите заказ. Свои заказы можно посмотреть здесь же.";
-  let keyboard = menu;
+  let keyboard: { text: string; url?: string; web_app?: { url: string } }[][] = menu;
   if (partner) text = native
     ? "Оформляйте заказы клиентам по согласованной цене или делитесь партнёрской ссылкой: клиент сам купит по розничной цене, а вы получите установленную комиссию. Для себя покупайте в розничном магазине."
     : "Делитесь ссылками на товары и получайте комиссию за завершённые заказы. Заказы, доходы и выплаты доступны в кабинете.";
@@ -112,6 +114,19 @@ export async function processTelegramUpdate(pool: Pool, payload: unknown, config
   if (blocked) text = native
     ? "Партнёрский аккаунт заблокирован. Доступен только просмотр каталога, заказов и начислений. Новые заказы и заявки на выплату недоступны. Чтобы уточнить причину ограничения, напишите в поддержку партнёров."
     : "Партнёрский аккаунт заблокирован. Доступен только просмотр истории и каталога. Новые ссылки и заявки на выплату недоступны. Чтобы уточнить причину ограничения, напишите в поддержку.";
+  if (config.shop) {
+    if (!config.shop.partnersEnabled) {
+      const shopButton = [button("Открыть магазин", "/shop")];
+      const orders = [button("Заказы", "/orders")];
+      keyboard = command === "/orders" ? [orders, ...supportMenu] : [shopButton, orders, ...supportMenu];
+      text = command === "/orders" ? "Здесь можно посмотреть свои заказы."
+        : "Откройте каталог, выберите товар и оформите заказ. Валюта магазина — " + config.shop.currency + ".";
+    } else {
+      keyboard = keyboard.map(row => row.map(item => ({ ...item, text: item.text.replaceAll("часы", "товары").replaceAll("Часы", "Товары") })));
+      text = text.replaceAll("часы", "товары");
+    }
+    text = config.shop.shopName + "\n" + config.shop.catalogLabel + "\n\n" + text;
+  }
   if (user?.is_blocked) {
     text = "Доступ к приложению ограничен. Обратитесь в поддержку.";
     keyboard = [];

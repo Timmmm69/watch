@@ -45,7 +45,8 @@ export class ActiveProductInvariantError extends Error {
 export async function evaluateActiveProductInvariant(
   client: Queryable,
   productId: string,
-  checks: ProductAssetChecks = noProductAssetChecks
+  checks: ProductAssetChecks = noProductAssetChecks,
+  requiresPartnerPrice = true
 ): Promise<ActiveProductInvariant> {
   const status = await client.query<{ status: ProductStatus }>(
     "SELECT status FROM products WHERE id = $1",
@@ -75,9 +76,10 @@ export async function evaluateActiveProductInvariant(
 
   const native = await client.query(`SELECT 1 FROM product_variants v JOIN inventory_items i ON i.variant_id=v.id
     JOIN products p ON p.id=v.product_id WHERE v.product_id=$1 AND v.status='ACTIVE'
-    AND i.native_initialization_id IS NOT NULL AND (v.dropship_price_minor IS NULL
+    AND i.native_initialization_id IS NOT NULL AND (CASE WHEN $2::boolean
+      THEN v.dropship_price_minor IS NULL ELSE v.price_minor<=0 END
       OR length(trim(p.description))=0 OR NOT EXISTS (SELECT 1 FROM product_assets a WHERE a.product_id=p.id
-        AND (a.variant_id IS NULL OR a.variant_id=v.id) AND a.type='IMAGE' AND a.purpose='STOREFRONT' AND a.status='ACTIVE'))`,[productId]);
+        AND (a.variant_id IS NULL OR a.variant_id=v.id) AND a.type='IMAGE' AND a.purpose='STOREFRONT' AND a.status='ACTIVE'))`,[productId, requiresPartnerPrice]);
   if (native.rowCount) unmet.push("NATIVE_CARD_INCOMPLETE");
 
   return { productId, unmet };
@@ -86,8 +88,9 @@ export async function evaluateActiveProductInvariant(
 export async function assertActiveProductInvariant(
   client: Queryable,
   productId: string,
-  checks: ProductAssetChecks = noProductAssetChecks
+  checks: ProductAssetChecks = noProductAssetChecks,
+  requiresPartnerPrice = true
 ): Promise<void> {
-  const invariant = await evaluateActiveProductInvariant(client, productId, checks);
+  const invariant = await evaluateActiveProductInvariant(client, productId, checks, requiresPartnerPrice);
   if (invariant.unmet.length > 0) throw new ActiveProductInvariantError(invariant);
 }

@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { rublesToMinor, minorToRubles } from "@watch/contracts";
+import { rublesToMinor, minorToRubles, type ShopPresentation } from "@watch/contracts";
 import {
   AdminCatalogLayout,
   Field,
@@ -32,14 +32,14 @@ type Draft = {
     settlement: string;
   }[];
 };
-const draftFrom = (p: Product): Draft => ({
+const draftFrom = (p: Product, shop?: ShopPresentation): Draft => ({
   title: p.title,
   brand: p.brand ?? "",
   description: p.description,
   categoryIds: p.categories.map((c) => c.id),
   variants: p.variants.map((v) => ({
     id: v.id,
-    price: minorToRubles(v.priceMinor),
+    price: !shop || shop.currency === v.currency ? minorToRubles(v.priceMinor) : "",
     seller:
       v.dropshipPriceMinor == null ? "" : minorToRubles(v.dropshipPriceMinor),
     commission: minorToRubles(v.partnerCommissionUnitMinor),
@@ -52,9 +52,11 @@ const draftFrom = (p: Product): Draft => ({
 export function AdminProductScreen({
   csrfToken,
   productId,
+  shop,
 }: {
   csrfToken: string;
   productId: string;
+  shop?: ShopPresentation | undefined;
 }) {
   const api = useAdminCatalogApi(csrfToken),
     [product, setProduct] = useState<Product>(),
@@ -78,7 +80,7 @@ export function AdminProductScreen({
     saved = useRef(""),
     saving = useRef<Promise<Product | undefined> | null>(null);
   current.current = draft;
-  const storageKey = `watch-product-draft:${productId}`;
+  const storageKey = "watch-product-draft:" + productId + (shop ? ":" + shop.currency : "");
   const dirty = () =>
     !!current.current && JSON.stringify(current.current) !== saved.current;
   const navigate = useCallback(() => {
@@ -116,10 +118,10 @@ export function AdminProductScreen({
       .then(([p, c]) => {
         if (abort.signal.aborted) return;
         base.current = p;
-        saved.current = JSON.stringify(draftFrom(p));
+        saved.current = JSON.stringify(draftFrom(p, shop));
         setProduct(p);
         setSaveState("Сохранено");
-        setDraft(draftFrom(p));
+        setDraft(draftFrom(p, shop));
         setCategories(c);
         try {
           const local = localStorage.getItem(storageKey);
@@ -417,7 +419,7 @@ export function AdminProductScreen({
                       : `Артикул: ${variant.sku}`}
                   </p>
                   <Field
-                    label={`Цена, ${variant.currency}${draft.variants.length > 1 ? ` · ${variant.sku}` : ""}`}
+                    label={`Цена, ${shop?.currency ?? variant.currency}${draft.variants.length > 1 ? ` · ${variant.sku}` : ""}`}
                   >
                     <input
                       className={inputClass}
@@ -428,7 +430,7 @@ export function AdminProductScreen({
                       }
                     />
                   </Field>
-                  <details>
+                  {shop?.partnersEnabled !== false && <details>
                     <summary>Цена для продавца и комиссии</summary>
                     <div className="space-y-3 pt-2">
                       <Field label="Цена для продавца, руб.">
@@ -466,7 +468,7 @@ export function AdminProductScreen({
                         />
                       </Field>
                     </div>
-                  </details>
+                  </details>}
                 </div>
               );
             })}
@@ -543,7 +545,7 @@ export function AdminProductScreen({
                         },
                       );
                       const p = await load(),
-                        d = draftFrom(p);
+                        d = draftFrom(p, shop);
                       saved.current = JSON.stringify(d);
                       setDraft(d);
                     }, "Изменить статус или дополнительный резерв варианта?");
@@ -580,6 +582,7 @@ export function AdminProductScreen({
                 </form>
               ))}
               <VariantForm
+                shop={shop}
                 mutate={api.mutate}
                 save={async (payload) => {
                   await api.request(
@@ -588,7 +591,7 @@ export function AdminProductScreen({
                     payload,
                   );
                   const p = await load();
-                  const d = draftFrom(p);
+                  const d = draftFrom(p, shop);
                   saved.current = JSON.stringify(d);
                   setDraft(d);
                 }}

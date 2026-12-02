@@ -1,4 +1,6 @@
 import { ownerCreateSchema, ownerEditSchema, ownerStockSchema, ownerStatusSchema } from "@watch/contracts";
+import { shopPreviewInputSchema, shopSettingsInputSchema } from "@watch/contracts";
+import { ShopSettingsConflict, type ShopSettingsService } from "./shop/settings.js";
 import type { OwnerCatalogService } from "./catalog/owner.js";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { installSecurityRateLimits } from "./security/rate-limits.js";
@@ -73,6 +75,7 @@ export type CatalogApi = Pick<CatalogService,
 export type InventoryApi = Pick<InventoryService, "listItems" | "listSyncRuns">;
 
 export interface AppDependencies {
+  shopSettings?: ShopSettingsService;
   ownerCatalog?: OwnerCatalogService;
   money?: Pick<OrderMoneyService, "detail" | "record">;
   adminPartners?: Pick<AdminPartnerService, "list" | "detail" | "setStatus">;
@@ -87,6 +90,7 @@ export interface AppDependencies {
     csrfSecret: Buffer;
     appBaseUrl: string;
     adminIds: () => ReadonlySet<string>;
+    ownerTelegramId?: string;
     botToken?: string;
   };
   legal?: { getCurrent: (type: LegalDocumentType) => Promise<LegalDocumentProjection | null> };
@@ -111,7 +115,7 @@ export interface AppDependencies {
   webhook?: { secret: string; inbox: Pick<TelegramInbox, "insert"> };
 }
 
-export function createApp({ ownerCatalog, checkReadiness, logger = true, nativeCommerce = false, supportContact = "", trustedProxyIp, auth, legal, partner, referral, catalog, inventory, assets, cart, checkout, buyerCheckout, partnerCheckout, orders, returns, orderViews, earnings, payouts, webhook, analytics, adminPartners, money }: AppDependencies) {
+export function createApp({ shopSettings, ownerCatalog, checkReadiness, logger = true, nativeCommerce = false, supportContact = "", trustedProxyIp, auth, legal, partner, referral, catalog, inventory, assets, cart, checkout, buyerCheckout, partnerCheckout, orders, returns, orderViews, earnings, payouts, webhook, analytics, adminPartners, money }: AppDependencies) {
   const app = Fastify({
     logger: logger ? { redact: ["req.headers.cookie", "req.headers.authorization", "req.headers['x-csrf-token']", "req.headers['x-telegram-bot-api-secret-token']", "res.headers['set-cookie']"] } : false,
     trustProxy: trustedProxyIp ? [trustedProxyIp] : false,
@@ -193,6 +197,35 @@ export function createApp({ ownerCatalog, checkReadiness, logger = true, nativeC
     const requireCsrf = createRequireCsrf(auth.csrfSecret, auth.appBaseUrl);
     const partnerState = (userId: string) =>
       partner ? partner.loadState(userId) : Promise.resolve<PartnerState>({ partner: null, partnerTermsReacceptRequired: false });
+    const isOwner = (current: NonNullable<FastifyRequest["auth"]>) =>
+      Boolean(shopSettings && current.user.telegramUserId === auth.ownerTelegramId && isAdmin(current, auth.adminIds()));
+    if (shopSettings && auth.ownerTelegramId) {
+      const requireOwner = async (request: FastifyRequest, reply: FastifyReply) => {
+        reply.header("cache-control", "no-store");
+        if (!request.auth || !isOwner(request.auth)) {
+          return reply.code(403).send({ error: { code: "FORBIDDEN", message: "Shop owner required", details: {}, requestId: request.id } });
+        }
+      };
+      const invalidSettings = (request: FastifyRequest, reply: FastifyReply) =>
+        reply.code(400).send({ error: { code: "VALIDATION_ERROR", message: "Invalid shop settings", details: {}, requestId: request.id } });
+      app.get("/api/v1/admin/shop-settings", { preHandler: [requireSession, requireOwner] }, () => shopSettings.get());
+      app.put("/api/v1/admin/shop-settings", { preHandler: [requireSession, requireOwner, requireCsrf] }, async (request, reply) => {
+        const input = shopSettingsInputSchema.safeParse(request.body);
+        if (!input.success) return invalidSettings(request, reply);
+        try { return await shopSettings.update(request.auth!.user.id, input.data); }
+        catch (error) {
+          if (! (error instanceof ShopSettingsConflict)) throw error;
+          return reply.code(409).send({ error: { code: error.code, message: error.code, details: error.details, requestId: request.id } });
+        }
+      });
+      app.post("/api/v1/admin/shop-settings/preview", { preHandler: [requireSession, requireOwner, requireCsrf] }, async (request, reply) => {
+        const input = shopPreviewInputSchema.safeParse(request.body);
+        if (!input.success) return invalidSettings(request, reply);
+        const { settings, unitPriceMinor, quantity, fulfillment } = input.data;
+        return { shopName: settings.shopName, catalogLabel: settings.catalogLabel, currency: settings.currency,
+          timezone: settings.timezone, fulfillment, unitPriceMinor, quantity, totalMinor: unitPriceMinor * quantity };
+      });
+    }
     if (auth.botToken) app.post("/api/v1/auth/telegram", { bodyLimit: 17_000 }, async (request, reply) => {
       const body = request.body;
       if (!body || typeof body !== "object" || Array.isArray(body) ||
@@ -213,6 +246,7 @@ export function createApp({ ownerCatalog, checkReadiness, logger = true, nativeC
           partner: state.partner, isAdmin: isAdmin(current, auth.adminIds()),
           nativeCommerce,
           supportContact,
+          ...(shopSettings ? { shop: await shopSettings.presentation(), isOwner: isOwner(current) } : {}),
           partnerTermsReacceptRequired: state.partnerTermsReacceptRequired,
           csrfToken: deriveCsrfToken(auth.csrfSecret, current.session.id),
           launchTarget: current.launchTarget ?? (state.partner ? "/partner" : "/shop")
@@ -244,6 +278,7 @@ export function createApp({ ownerCatalog, checkReadiness, logger = true, nativeC
         partner: state.partner,
         nativeCommerce,
         supportContact,
+        ...(shopSettings ? { shop: await shopSettings.presentation(), isOwner: isOwner(current) } : {}),
         isAdmin: isAdmin(current, auth.adminIds()),
         partnerTermsReacceptRequired: state.partnerTermsReacceptRequired,
         csrfToken: deriveCsrfToken(auth.csrfSecret, current.session.id)

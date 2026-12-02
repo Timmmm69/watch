@@ -5,6 +5,7 @@ import { payoutRequestSchema, payoutResponseSchema, payoutTransitionSchema, type
 import { partnerProgramMutationAllowed, partnerTermsCurrent, type PartnerStatus } from "../partner/partner.js";
 import { commissionPayable } from "./coverage.js";
 import { safeFinancialReferenceSchema } from "@watch/contracts";
+import { lockShopSettings } from "../shop/settings.js";
 
 export class PayoutError extends Error {
   constructor(readonly code: string) { super(code); }
@@ -69,6 +70,7 @@ export class PayoutService {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      await lockShopSettings(client);
       // Payout identity never changes; serialize all Partner money before locking the Payout.
       const identity = (await client.query<{ partner_id: string }>("SELECT partner_id FROM payouts WHERE id=$1", [id])).rows[0];
       if (!identity) throw new PayoutError("NOT_FOUND");
@@ -151,6 +153,7 @@ export class PayoutService {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      await lockShopSettings(client);
       const partner = (await client.query<{ id: string; user_id: string; status: PartnerStatus }>(settlementPartnerId
         ? "SELECT id,user_id,status FROM partners WHERE id=$1 FOR UPDATE"
         : "SELECT id,user_id,status FROM partners WHERE user_id=$1 FOR UPDATE", [settlementPartnerId ?? actorId])).rows[0];

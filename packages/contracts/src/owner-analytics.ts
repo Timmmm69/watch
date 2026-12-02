@@ -18,8 +18,8 @@ const results = z.object({ orders: count, unfinishedOrders: count, deliveredOrde
   markupMinor: money, cancelledOrders: count, failedOrders: count, returnedOrders: count, returnedUnits: count,
   createdValueRMinor: money, cancellationRate: z.number().nullable(), returnRate: z.number().nullable(),
   contribution: ownerContributionSchema });
-export const ownerReportSchema = z.object({ from: z.string(), to: z.string(), timezone: z.literal("Europe/Minsk"),
-  currency: z.string(), asOf: z.string(), legacyOrdersExcluded: count,
+export const ownerReportSchema = z.object({ from: z.string(), to: z.string(), timezone: z.string(),
+  currency: z.string(), currencies: z.array(z.string()).optional(), asOf: z.string(), legacyOrdersExcluded: count,
   queues: z.object({ new: count, overdue: count, unpaid: count, returns: count, payouts: count, inventory: count }),
   overdueConfigured: z.boolean(), cohort: results, obligations: ownerObligationsSchema,
   deliveries: z.object({ orders: count, units: count }),

@@ -22,6 +22,7 @@ import {
   NativeInventoryError,
 } from "../inventory/native.js";
 import { replayOperation, rememberOperation } from "./operations.js";
+import { lockShopSettings, shopCurrency, shopPartnersEnabled } from "../shop/settings.js";
 
 /** One transaction over the existing catalog and native ledger. No parallel stock field. */
 export class OwnerCatalogService {
@@ -33,13 +34,14 @@ export class OwnerCatalogService {
       process.cwd(),
       "apps/api/fixtures/demo-catalog",
     ),
+    private readonly configurableShop = false,
   ) {}
   async demo(actor: string) {
     if (!this.storage)
       throw new CatalogValidationError("Хранилище фотографий не подключено");
     return addOwnerDemo(
       this.pool,
-      this.currency,
+      this.configurableShop ? await shopCurrency(this.pool, this.currency) : this.currency,
       this.storage,
       actor,
       this.fixtureDirectory,
@@ -47,6 +49,7 @@ export class OwnerCatalogService {
   }
   async create(actor: string, input: OwnerCreate) {
     return inventoryTransaction(this.pool, async (client) => {
+      if (this.configurableShop) await lockShopSettings(client);
       const replay = await replayOperation<{ id: string }>(
         client,
         input.operationKey,
@@ -70,6 +73,8 @@ export class OwnerCatalogService {
         undefined,
         client,
         true,
+        true,
+        this.configurableShop,
       );
       const product = await catalog.createProduct(actor, {
         title: input.title,
@@ -110,6 +115,7 @@ export class OwnerCatalogService {
   }
   async save(actor: string, id: string, input: OwnerEdit) {
     return inventoryTransaction(this.pool, async (client) => {
+      if (this.configurableShop) await lockShopSettings(client);
       const catalog = new CatalogService(
         this.pool,
         this.currency,
@@ -117,6 +123,8 @@ export class OwnerCatalogService {
         undefined,
         client,
         true,
+        true,
+        this.configurableShop,
       );
       const replay = await replayOperation<{ id: string; updatedAt: string }>(
         client,
@@ -201,6 +209,9 @@ export class OwnerCatalogService {
     status: "ACTIVE" | "DRAFT" | "ARCHIVED",
   ) {
     return inventoryTransaction(this.pool, async (client) => {
+      if (this.configurableShop) await lockShopSettings(client);
+      const currency = this.configurableShop ? await shopCurrency(client, this.currency) : this.currency;
+      const partners = !this.configurableShop || await shopPartnersEnabled(client);
       const catalog = new CatalogService(
         this.pool,
         this.currency,
@@ -208,6 +219,8 @@ export class OwnerCatalogService {
         undefined,
         client,
         true,
+        true,
+        this.configurableShop,
       );
       const initial = await catalog.getProduct(id);
       await client.query(
@@ -239,7 +252,8 @@ export class OwnerCatalogService {
         for (const v of variants) {
           if (v.priceMinor <= 0)
             issues.push(`Укажите розничную цену: ${v.sku}`);
-          if (v.dropshipPriceMinor == null)
+          if (v.currency !== currency) issues.push("Подтвердите цену в " + currency + ": " + v.sku);
+          if (partners && v.dropshipPriceMinor == null)
             issues.push(
               `Укажите цену для продавца в дополнительных настройках: ${v.sku}`,
             );

@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { orderMoneyRequestSchema, orderExpenseRequestSchema, orderExpenseReviewRequestSchema, type OrderFinanceResponse } from "@watch/contracts";
 import { usesNativeInventory } from "../inventory/native.js";
 import { orderMoneyCoverage, reconcileOverpayment } from "./coverage.js";
+import { lockShopSettings } from "../shop/settings.js";
 
 export class MoneyError extends Error {
   constructor(readonly code: string) { super(code); }
@@ -15,13 +16,14 @@ export class OrderMoneyService {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-      if (!(await client.query("SELECT 1 FROM orders WHERE id=$1", [orderId])).rowCount) throw new MoneyError("NOT_FOUND");
+      const order = (await client.query<{ currency: string }>("SELECT currency FROM orders WHERE id=$1", [orderId])).rows[0];
+      if (!order) throw new MoneyError("NOT_FOUND");
       const coverage = await orderMoneyCoverage(client, orderId);
       const money = (await client.query("SELECT * FROM order_money_entries WHERE order_id=$1 ORDER BY created_at,id", [orderId])).rows;
       const expenses = (await client.query("SELECT * FROM order_direct_expenses WHERE order_id=$1 ORDER BY created_at,id", [orderId])).rows;
       const total = expenses.reduce((sum, row) => sum + Number(row.amount_minor), 0);
       const review = (await client.query("SELECT * FROM order_expense_reviews WHERE order_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1", [orderId])).rows[0];
-      const result = { ...coverage, recordedExpensesMinor: total, expenseEntryCount: expenses.length,
+      const result = { ...coverage, currency: order.currency, recordedExpensesMinor: total, expenseEntryCount: expenses.length,
         expensesMinor: review?.expense_entry_count === expenses.length && review.reviewed_total_minor === total ? total : null,
         money: money.map(row => ({ id: row.id, kind: row.kind, amountMinor: row.amount_minor, reference: row.reference,
           occurredAt: row.occurred_at.toISOString(), actorUserId: row.actor_user_id, correctsEntryId: row.corrects_entry_id })),
@@ -40,12 +42,13 @@ export class OrderMoneyService {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      await lockShopSettings(client);
       const keys = [data.operationKey, ...("reference" in data ? [data.reference] : [])].sort();
       for (const key of keys) await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`money:${key}`]);
       const owner = (await client.query("SELECT * FROM orders WHERE id=$1", [orderId])).rows[0];
       if (!owner) throw new MoneyError("NOT_FOUND");
       if (!usesNativeInventory(owner)) throw new MoneyError("LEGACY_FLOW_DISABLED");
-      if (owner.currency !== "BYN") throw new MoneyError("VALIDATION_ERROR");
+      if (!["BYN", "RUB"].includes(owner.currency)) throw new MoneyError("VALIDATION_ERROR");
       if (owner.partner_id_snapshot) await client.query("SELECT id FROM partners WHERE id=$1 FOR UPDATE", [owner.partner_id_snapshot]);
       await client.query("SELECT id FROM orders WHERE id=$1 FOR UPDATE", [orderId]);
       await client.query("SELECT id FROM order_items WHERE order_id=$1 ORDER BY id FOR UPDATE", [orderId]);

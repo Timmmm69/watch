@@ -8,6 +8,7 @@ import { CatalogService } from "../catalog/catalog.js";
 import { AssetService, type ObjectStorage } from "../catalog/assets.js";
 import { stageMedia } from "../catalog/media-upload.js";
 import { inventoryTransaction, NativeInventoryError, NativeInventoryService, validateOperation, type InventoryOperation } from "./native.js";
+import { lockShopSettings, shopCurrency, shopPartnersEnabled } from "../shop/settings.js";
 
 export const INVENTORY_HEADERS = ["SKU", "Название / модель", "Вариант", "Количество, шт.", "Закупка всего, BYN",
   "Цена дропу за 1 шт., BYN", "Ссылка на фото", "Описание / характеристики", "Примечание / комплектация"];
@@ -17,6 +18,7 @@ export interface ImportRow {
 }
 export interface ImportIssue { line: number; sku: string; code: string }
 export interface ImportPreview {
+  currency?: string; retail?: boolean;
   digest: string; confirmation: string; rows: ImportRow[]; errors: ImportIssue[]; warnings: ImportIssue[];
   mappings: (string | null)[]; media: ({path: string; sha256: string; mime: string} | null)[];
   totals: {skus: number; units: number; knownCostMinor: string; unknownCostSkus: number};
@@ -56,10 +58,18 @@ export function parseMinor(value: string): number | null {
 }
 
 export class InitialInventoryImport {
-  constructor(private readonly pool: Pool, private readonly storage?: ObjectStorage) {}
+  constructor(private readonly pool: Pool, private readonly storage?: ObjectStorage, private readonly configurableShop = false) {}
 
   async preview(cells: string[][], mediaDirectory?: string, client: Pick<PoolClient,"query">=this.pool): Promise<ImportPreview> {
-    if(JSON.stringify(cells[0]?.map(v=>v.trim()))!==JSON.stringify(INVENTORY_HEADERS)) throw new NativeInventoryError("INVALID_HEADERS");
+    const platform=(await client.query<{ platform_currency: string }>("SELECT platform_currency FROM platform_settings WHERE singleton_id=1")).rows[0];
+    const currency = this.configurableShop ? await shopCurrency(client, platform?.platform_currency ?? "BYN") : platform?.platform_currency;
+    const retail = this.configurableShop && !await shopPartnersEnabled(client);
+    const headers = [...INVENTORY_HEADERS];
+    if (currency && (retail || currency !== "BYN")) {
+      headers[4] = "Закупка всего, " + currency;
+      headers[5] = (retail ? "Розничная цена за 1 шт., " : "Цена дропу за 1 шт., ") + currency;
+    }
+    if(JSON.stringify(cells[0]?.map(v=>v.trim()))!==JSON.stringify(headers)) throw new NativeInventoryError("INVALID_HEADERS");
     if(cells.length>10001)throw new NativeInventoryError("IMPORT_LIMIT_10000_ROWS");
     const rows: ImportRow[]=[]; const errors: ImportIssue[]=[]; const warnings: ImportIssue[]=[];
     const seen=new Set<string>();
@@ -80,8 +90,7 @@ export class InitialInventoryImport {
       rows.push({line,sku,title,variant,quantity,cost,dropshipPrice,photo,description,note});
     }
     if(!rows.length)errors.push({line:1,sku:"",code:"EMPTY_IMPORT"});
-    const platform=(await client.query("SELECT platform_currency FROM platform_settings WHERE singleton_id=1")).rows[0];
-    if(platform?.platform_currency!=="BYN")errors.push({line:1,sku:"",code:"BYN_CURRENCY_BOOTSTRAP_REQUIRED"});
+    if(!platform || (currency!=="BYN" && (currency!=="RUB" || !retail))) errors.push({line:1,sku:"",code:"BYN_CURRENCY_BOOTSTRAP_REQUIRED"});
     const suppliers=await client.query("SELECT id FROM suppliers WHERE status='ACTIVE'");
     if(suppliers.rowCount!==1)errors.push({line:1,sku:"",code:"SINGLE_ACTIVE_SUPPLIER_REQUIRED"});
     const mappings:(string|null)[]=[];const media:ImportPreview["media"]=[];
@@ -117,9 +126,9 @@ export class InitialInventoryImport {
     }
     const active=await client.query("SELECT 1 FROM inventory_reservations WHERE status='ACTIVE' AND economic_regime='LEGACY_FIXED' LIMIT 1");
     if(active.rowCount)errors.push({line:1,sku:"",code:"RECONCILE_LEGACY_RESERVATIONS"});
-    const digest=hash(JSON.stringify(rows));
+    const digest=hash(JSON.stringify(retail ? { currency, retail, rows } : rows));
     const confirmation=hash(JSON.stringify({digest,mappings,media:media.map(m=>m?.sha256 ?? null)}));
-    return {digest,confirmation,rows,errors,warnings,mappings,media,totals:{skus:rows.length,
+    return {digest,confirmation,rows,errors,warnings,mappings,media,...(currency ? { currency, retail } : {}),totals:{skus:rows.length,
       units:rows.reduce((s,r)=>s+(Number.isInteger(r.quantity)?r.quantity:0),0),
       knownCostMinor:rows.reduce((s,r)=>s+BigInt(r.cost ?? 0),0n).toString(),unknownCostSkus:rows.filter(r=>r.cost===null).length}};
   }
@@ -134,6 +143,7 @@ export class InitialInventoryImport {
     try {
       return await inventoryTransaction(this.pool,async client=>{
         const native=new NativeInventoryService(this.pool);
+        if (this.configurableShop) await lockShopSettings(client);
         // Serialize against legacy sync and other initializations before catalog locks.
         await client.query("SELECT pg_advisory_xact_lock(1463899203,1)");
         await client.query("SELECT pg_advisory_xact_lock(1463899203,2)");
@@ -153,7 +163,7 @@ export class InitialInventoryImport {
         if(checked.errors.length || checked.confirmation!==confirmation)throw new NativeInventoryError("PREVIEW_CHANGED_RUN_AGAIN");
         if(checked.media.some(Boolean) && !tracked)throw new NativeInventoryError("MEDIA_STORAGE_REQUIRED");
         await native.selectAuthority(client,op);
-        const catalog=new CatalogService(this.pool,"BYN",undefined,undefined,client);
+        const catalog=new CatalogService(this.pool,checked.currency ?? "BYN",undefined,undefined,client);
         const assets=tracked ? new AssetService(this.pool,tracked,client):undefined;
         const entries:{variantId:string;quantity:number;cost:number|null}[]=[];
         for(const [index,row] of checked.rows.entries()) {
@@ -164,6 +174,7 @@ export class InitialInventoryImport {
             productId=existingCard.id;
             await catalog.updateProduct(op.actorUserId,productId,{description:row.description,
               specifications:{...existingCard.specifications,inventoryNote:row.note,inventoryPhotoReference:row.photo}});
+            if (checked.retail && row.dropshipPrice !== null) await catalog.updateVariant(op.actorUserId,variantId,{priceMinor:row.dropshipPrice});
           } else {
             const product=await catalog.createProduct(op.actorUserId,{title:row.title,description:row.description,
               specifications:{inventoryNote:row.note,inventoryPhotoReference:row.photo}});
@@ -173,7 +184,7 @@ export class InitialInventoryImport {
               priceMinor:row.dropshipPrice ?? 0,partnerCommissionUnitMinor:0,inventoryExternalKey:row.sku});
             variantId=variant.id;
           }
-          await client.query("UPDATE product_variants SET dropship_price_minor=$2 WHERE id=$1",[variantId,row.dropshipPrice]);
+          await client.query("UPDATE product_variants SET dropship_price_minor=$2 WHERE id=$1",[variantId,checked.retail ? null : row.dropshipPrice]);
           const image=checked.media[index];
           if(image && assets) {
             const bytes=await readFile(image.path);

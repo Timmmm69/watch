@@ -40,6 +40,7 @@ model User {
   customerObligations CustomerObligation[]
   directExpenses OrderDirectExpense[]
   expenseReviews OrderExpenseReview[]
+  shopSettingsChanges ShopSetting[]
 
   @@map("users")
 }
@@ -206,6 +207,30 @@ model PlatformSetting {
   createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   @@map("platform_settings")
+}
+
+model ShopCurrency {
+  currency String @id @db.VarChar(3)
+  settings ShopSetting[]
+
+  @@map("shop_currencies")
+}
+
+model ShopSetting {
+  singletonId     Int          @id @default(1) @map("singleton_id") @db.SmallInt
+  version         Int
+  shopName        String       @map("shop_name") @db.VarChar(120)
+  catalogLabel    String       @map("catalog_label") @db.VarChar(80)
+  currency        String       @db.VarChar(3)
+  timezone        String       @db.VarChar(80)
+  fulfillment     String       @db.VarChar(12)
+  partnersEnabled Boolean      @map("partners_enabled")
+  effectiveAt     DateTime     @map("effective_at") @db.Timestamptz(6)
+  changedBy       String       @map("changed_by") @db.Uuid
+  shopCurrency    ShopCurrency @relation(fields: [currency], references: [currency], onDelete: NoAction, onUpdate: NoAction)
+  actor           User         @relation(fields: [changedBy], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("shop_settings")
 }
 
 model Supplier {
