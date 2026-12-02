@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { referralFixture, telegramLaunch } from "../../test/referral-fixture.js";
 import { disposableUrl, dropshipFixture } from "../../test/dropship-fixture.js";
 import { CartService } from "../cart/cart.js";
 import { DropshipCheckoutService } from "./dropship-checkout.js";
 
 let f: Awaited<ReturnType<typeof referralFixture>>;
-afterEach(async () => { if (f) { await f.close(); f = undefined!; } });
+afterEach(async () => {
+  vi.useRealTimers();
+  if (f) { await f.close(); f = undefined!; }
+});
 const cart = () => new CartService(f.pool, "BYN");
 async function select(owner=0) {
   await f.click(owner);
@@ -16,8 +19,11 @@ async function select(owner=0) {
   return offer;
 }
 describe.skipIf(!disposableUrl())("independent native sales channels", () => {
-  it("separates direct, referred and seller-created orders, money and recipient access", async () => {
+  it("separates all three channels and reserves stock when the API clock is behind PostgreSQL", async () => {
     f=await referralFixture(10);
+    const databaseTime = (await f.pool.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(databaseTime.getTime() - 30_000);
     await cart().put(f.buyer.user,f.variant,1);
     const direct=await f.service.checkout(f.buyer.user,"direct",f.request());
     expect((await f.views.getBuyerOrder(f.buyer.user,direct.order.publicNumber)).salesChannel).toBe("DIRECT");
