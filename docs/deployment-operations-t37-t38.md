@@ -1,4 +1,4 @@
-> Current business authority: [FULL_BUILD_SPEC.md Section 31](../FULL_BUILD_SPEC.md#31-final-business-decision--2026-10-22), dated 2026-10-22. New sales use referral buyer checkout, fixed SKU commissions and native PostgreSQL inventory. Conflicting markup/Sheets workflow instructions below are historical; see [current operation](referral-native-commerce.md).
+> For the three sales channels in [FULL_BUILD_SPEC.md §33](../FULL_BUILD_SPEC.md#33-three-independent-sales-channels--2026-10-28), use the [release acceptance checklist](production-launch-t45.md).
 
 # T37–T38: deployment, operations, backup and restore
 
@@ -23,11 +23,10 @@ T45 adds mandatory production approval, explicit hold/SLA, approved PII policy,
 real-input validation and backup preflight. Follow [the launch checklist](production-launch-t45.md)
 before the commands below; the old environment example alone cannot launch production.
 
-T52 supersedes old Google/Buyer assumptions with FULL_BUILD_SPEC.md §30.
 Use INVENTORY_PROVIDER=native and compose.native.yml; the ops scripts select
-the overlay automatically. Approval v2 binds the native R−D workflow and requires
-nativeWorkflow evidence. [Import](initial-import-t52.md), [owner](owner-guide-t52.md),
-[dropshipper](dropshipper-guide-t52.md), [release state](release-t52.md).
+the overlay automatically. Approval v3 requires `nativeWorkflow` evidence for
+the current release. See [native catalog and stock](owner-catalog-stock.md),
+[opening-stock import](initial-import-t52.md) and [the three channels](three-sales-channels.md).
 
 Use a Linux host with Docker Compose v2, Node 24 and the T36 firewall/SSH
 controls. Install the checkout at `/opt/watch` if using the supplied systemd
@@ -280,13 +279,8 @@ timestamp, restore duration, release, verified migration count and operator sign
       80/443 public. Test externally from an untrusted machine; SSH restricted,
       key-only, no public DB/API/web/Docker/Caddy admin. Verify IPv4 and IPv6.
 - [ ] Reviewed webhook URL/secret, pending updates and retry/lease recovery verified.
-- [ ] Real Telegram iOS/Android/Desktop/web: `/start`, `/help`, fresh Mini App
-      auth/relaunch, CSRF, catalog/media, dropshipper checkout/idempotency,
-      ownership/Admin restrictions and CSP/HSTS/media display verified.
-- [ ] Native count → preview/apply → catalog/photos → drop order/reserve → observed R
-      → ship/deliver/hold → release R−D → payout → partial/late Return, separate refund
-      and saleable/non-saleable inspection. Stock/ledger reconciled; replays/races,
-      roles/unpaid delivery/unknown expenses checked. No native Google outage gate.
+- [ ] Real Telegram devices, native inventory, all three sales channels and
+      stock/ledger reconciliation verified using [the release checklist](production-launch-t45.md).
 - [ ] Notification/financial/fulfilment/return/payout installed acceptance suites
       pass with approved test participants; no automatic payout/tax inputs invented.
 - [ ] Daily encrypted backup and isolated restore pass with exact migration history;

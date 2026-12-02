@@ -9,19 +9,12 @@ overrides:
   # GHSA-68fv-2mgg-jv7q: patched source-map parser for PostCSS/Tailwind.
   source-map-js: 1.2.2
   '@prisma/config@7.10.0>deepmerge-ts': 8.0.0
+  # The Prisma 7 config pins Effect below the GHSA-7589-6fvf-x4pw fix.
+  '@prisma/config@7.10.0>effect': 3.22.1
+  # GHSA-ghv9-86vm-4v8m: stay within foreground-child's cross-spawn range.
+  'foreground-child@3.3.1>cross-spawn': 7.1.0
   'prisma@7.10.0>mysql2': 3.23.1
 allowBuilds:
   '@prisma/engines@7.10.0': true
   esbuild@0.28.2: true
   prisma@7.10.0: true
-minimumReleaseAgeExclude:
-  - '@next/env@16.3.8'
-  - '@next/swc-darwin-arm64@16.3.8'
-  - '@next/swc-darwin-x64@16.3.8'
-  - '@next/swc-linux-arm64-gnu@16.3.8'
-  - '@next/swc-linux-arm64-musl@16.3.8'
-  - '@next/swc-linux-x64-gnu@16.3.8'
-  - '@next/swc-linux-x64-musl@16.3.8'
-  - '@next/swc-win32-arm64-msvc@16.3.8'
-  - '@next/swc-win32-x64-msvc@16.3.8'
-  - next@16.3.8
