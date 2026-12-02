@@ -166,6 +166,7 @@ async function acceptSetup(directory, state, input, validateBot) {
     SUPPORT_CONTACT: data.support,
     PLATFORM_CURRENCY: "BYN",
     BUSINESS_TIMEZONE: "Europe/Minsk",
+    ORDER_HOLD_DAYS: "14",
     ORDER_OVERDUE_SECONDS: state.config.overdueSeconds,
     INVENTORY_PROVIDER: "native",
     WATCH_PRIVATE_ACCESS: "1",

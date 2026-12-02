@@ -99,6 +99,8 @@ test("two independent invitations, protected configuration and retry of the same
     assert.notEqual(project.services.api.environment.OBJECT_STORAGE_BUCKET, other.services.api.environment.OBJECT_STORAGE_BUCKET);
     assert.equal(project.services.api.environment.WATCH_PRIVATE_ACCESS, "1");
     assert.equal(project.services.api.environment.WATCH_PUBLIC_SHOP, "");
+    assert.equal(project.services.api.environment.ORDER_HOLD_DAYS, "14");
+    assert.equal(project.services.api.environment.ORDER_OVERDUE_SECONDS, "3600");
     assert.equal(project.services.api.environment.TELEGRAM_BOT_TOKEN, undefined);
   }
   const attempts = [];
