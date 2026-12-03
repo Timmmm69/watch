@@ -1,17 +1,22 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { safeFinancialReferenceSchema } from "@watch/contracts";
+import { safeFinancialReferenceSchema, settlementAmount } from "@watch/contracts";
 
 export class PartnerSettlementError extends Error {
   constructor(readonly code: "NOT_FOUND" | "VALIDATION_ERROR" | "IDEMPOTENCY_CONFLICT" | "NO_SETTLEMENT_DUE") { super(code); }
 }
 
 type RoleRow = {
-  stock_owner_partner_id: string | null;
+  settlement_partner_id: string | null;
   payment_recipient_partner_id: string | null;
 };
 
 type SettlementDirection = { debtorPartnerId: string | null; creditorPartnerId: string | null };
+
+const settlementRole = `SELECT COALESCE(r.stock_owner_partner_id, CASE WHEN EXISTS (
+  SELECT 1 FROM order_items i JOIN order_item_shop_shares s ON i.id=s.order_item_id WHERE i.order_id=r.order_id
+) THEN r.introduced_by_partner_id END) AS settlement_partner_id, r.payment_recipient_partner_id
+FROM order_role_snapshots r WHERE r.order_id=$1`;
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 type Confirmation = { operationKey: string; reference: string; occurredAt: Date; amountMinor: number;
@@ -33,7 +38,7 @@ const confirmationSchema = { safeParse(input: unknown): { success: true; data: C
 } };
 
 async function currentTarget(client: PoolClient, orderId: string, roles: RoleRow) {
-  if (!roles.stock_owner_partner_id) return { amountMinor: 0, direction: null as SettlementDirection | null };
+  if (!roles.settlement_partner_id) return { amountMinor: 0, direction: null as SettlementDirection | null };
   const shares = await client.query<{ customer_minor: string; shop_minor: string; cash_minor: string; status: string }>(`
     SELECT COALESCE(sum(oi.unit_price_minor::bigint*(oi.quantity-COALESCE((SELECT sum(ri.quantity) FROM return_items ri
       JOIN returns r ON r.id=ri.return_id WHERE ri.order_item_id=oi.id AND r.status='COMPLETED'),0))),0)::text AS customer_minor,
@@ -45,13 +50,13 @@ async function currentTarget(client: PoolClient, orderId: string, roles: RoleRow
     FROM order_items oi JOIN order_item_shop_shares s ON s.order_item_id=oi.id WHERE oi.order_id=$1`, [orderId, roles.payment_recipient_partner_id]);
   const active = !["CANCELLED", "DELIVERY_FAILED"].includes(shares.rows[0]!.status);
   const customer = active ? Number(shares.rows[0]!.customer_minor) : 0, shop = active ? Number(shares.rows[0]!.shop_minor) : 0;
-  const paid = Math.min(customer, Math.max(0, Number(shares.rows[0]!.cash_minor)));
-  const recipient = roles.payment_recipient_partner_id;
-  if (recipient === roles.stock_owner_partner_id) {
-    return { amountMinor: Math.min(paid, shop), direction: { debtorPartnerId: recipient, creditorPartnerId: null } };
-  }
-  // Shop received the customer money, so its retained commercial share is excluded from settlement.
-  return { amountMinor: Math.max(0, paid - Math.min(paid, shop)), direction: { debtorPartnerId: null, creditorPartnerId: roles.stock_owner_partner_id } };
+  const partnerCollected = roles.payment_recipient_partner_id === roles.settlement_partner_id;
+  return {
+    amountMinor: settlementAmount(customer, shop, Number(shares.rows[0]!.cash_minor), partnerCollected),
+    direction: partnerCollected
+      ? { debtorPartnerId: roles.settlement_partner_id, creditorPartnerId: null }
+      : { debtorPartnerId: null, creditorPartnerId: roles.settlement_partner_id },
+  };
 }
 
 async function balance(client: PoolClient, orderId: string, direction: SettlementDirection, obligationsOnly = false) {
@@ -69,8 +74,8 @@ async function balance(client: PoolClient, orderId: string, direction: Settlemen
 /** Appends only the delta required by current cash, returns and immutable order-role snapshots. Caller holds the order lock. */
 export async function reconcilePartnerSettlement(client: PoolClient, orderId: string, actorUserId: string,
   source: { kind: "MONEY" | "RETURN" | "CANCEL"; id: string }) {
-  const roles = (await client.query<RoleRow>("SELECT stock_owner_partner_id,payment_recipient_partner_id FROM order_role_snapshots WHERE order_id=$1", [orderId])).rows[0];
-  if (!roles || !roles.stock_owner_partner_id) return;
+  const roles = (await client.query<RoleRow>(settlementRole, [orderId])).rows[0];
+  if (!roles || !roles.settlement_partner_id) return;
   const target = await currentTarget(client, orderId, roles);
   if (!target.direction) return;
   const prior = await client.query<{ id: string }>("SELECT id FROM partner_settlement_entries WHERE source_kind=$1 AND source_id=$2", [source.kind, source.id]);
@@ -90,6 +95,19 @@ export async function reconcilePartnerSettlement(client: PoolClient, orderId: st
 export class PartnerSettlementService {
   constructor(private readonly pool: Pool) {}
 
+  async partnerOrderSummary(orderId: string, partnerId: string) {
+    const role = (await this.pool.query<RoleRow>(settlementRole, [orderId])).rows[0];
+    if (role?.settlement_partner_id !== partnerId) return undefined;
+    const price = (await this.pool.query<{ earnings: number }>(`SELECT COALESCE(sum((i.unit_price_minor::bigint-s.unit_minor)*i.quantity),0)::int AS earnings
+      FROM order_items i JOIN order_item_shop_shares s ON i.id=s.order_item_id WHERE i.order_id=$1`, [orderId])).rows[0]!;
+    const { due } = await this.get(orderId);
+    return {
+      earningsAtCheckoutMinor: price.earnings,
+      partnerReceivedPayment: role.payment_recipient_partner_id === partnerId,
+      due: due ? { amountMinor: due.amountMinor, partnerOwesShop: due.debtorPartnerId === partnerId } : null,
+    };
+  }
+
   async get(orderId: string) {
     const order = (await this.pool.query<{ currency: string }>("SELECT currency FROM orders WHERE id=$1", [orderId])).rows[0];
     if (!order) throw new PartnerSettlementError("NOT_FOUND");
@@ -103,12 +121,12 @@ export class PartnerSettlementService {
       const sign = entry.kind === "TRANSFER" ? -1 : 1;
       balances.set(key, (balances.get(key) ?? 0) + sign * Number(entry.amount_minor));
     }
-    const roles = (await this.pool.query<RoleRow>("SELECT stock_owner_partner_id,payment_recipient_partner_id FROM order_role_snapshots WHERE order_id=$1", [orderId])).rows[0];
+    const roles = (await this.pool.query<RoleRow>(settlementRole, [orderId])).rows[0];
     let due: { debtorPartnerId: string | null; creditorPartnerId: string | null; amountMinor: number } | null = null;
-    if (roles?.stock_owner_partner_id) {
-      const base = roles.payment_recipient_partner_id === roles.stock_owner_partner_id
-        ? { debtorPartnerId: roles.stock_owner_partner_id, creditorPartnerId: null }
-        : { debtorPartnerId: null, creditorPartnerId: roles.stock_owner_partner_id };
+    if (roles?.settlement_partner_id) {
+      const base = roles.payment_recipient_partner_id === roles.settlement_partner_id
+        ? { debtorPartnerId: roles.settlement_partner_id, creditorPartnerId: null }
+        : { debtorPartnerId: null, creditorPartnerId: roles.settlement_partner_id };
       const reverse = { debtorPartnerId: base.creditorPartnerId, creditorPartnerId: base.debtorPartnerId };
       const net = (balances.get(`${base.debtorPartnerId ?? 'SHOP'}>${base.creditorPartnerId ?? 'SHOP'}`) ?? 0)
         - (balances.get(`${reverse.debtorPartnerId ?? 'SHOP'}>${reverse.creditorPartnerId ?? 'SHOP'}`) ?? 0);
@@ -131,15 +149,15 @@ export class PartnerSettlementService {
       for (const key of [`partner-settlement:key:${data.operationKey}`, `partner-settlement:reference:${data.reference}`].sort())
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [key]);
       // Match the established Partner -> Order order. The Order row serializes settlement replay and reconciliation.
-      const role = (await client.query<RoleRow>("SELECT stock_owner_partner_id,payment_recipient_partner_id FROM order_role_snapshots WHERE order_id=$1", [orderId])).rows[0];
-      const partnerIds = [...new Set([role?.stock_owner_partner_id, role?.payment_recipient_partner_id].filter((id): id is string => !!id))].sort();
+      const role = (await client.query<RoleRow>(settlementRole, [orderId])).rows[0];
+      const partnerIds = [...new Set([role?.settlement_partner_id, role?.payment_recipient_partner_id].filter((id): id is string => !!id))].sort();
       if (partnerIds.length) await client.query("SELECT id FROM partners WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE", [partnerIds]);
       const order = (await client.query("SELECT id FROM orders WHERE id=$1 FOR UPDATE", [orderId])).rows[0];
       if (!order) throw new PartnerSettlementError("NOT_FOUND");
       const { now } = (await client.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!;
       if (data.occurredAt > now) throw new PartnerSettlementError("VALIDATION_ERROR");
-      const roles = (await client.query<RoleRow>("SELECT stock_owner_partner_id,payment_recipient_partner_id FROM order_role_snapshots WHERE order_id=$1", [orderId])).rows[0];
-      if (!roles?.stock_owner_partner_id) throw new PartnerSettlementError("NO_SETTLEMENT_DUE");
+      const roles = (await client.query<RoleRow>(settlementRole, [orderId])).rows[0];
+      if (!roles?.settlement_partner_id) throw new PartnerSettlementError("NO_SETTLEMENT_DUE");
       const existing = (await client.query("SELECT * FROM partner_settlement_entries WHERE operation_key=$1 OR reference=$2", [data.operationKey, data.reference])).rows;
       if (existing.length) {
         const old = existing[0];

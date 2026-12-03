@@ -23,6 +23,7 @@ type Order = { id: string; publicNumber: string; status: string; totalMinor: num
   economicRegime?: string; nativeInventory?: boolean;
   pickupPoint?: PickupPoint;
   roles?: OrderRoleSnapshot;
+  settlementPartnerId?: string | null;
   rolePartners?: { id: string; name: string }[];
   partnerIdSnapshot: string | null; attributionTouchId: string | null; commissionEligibleSnapshot: boolean; allowedTransitions: string[];
   completionEligibleAt: string | null; timeline: { status: string; at: string }[];
@@ -237,10 +238,10 @@ export function AdminOrdersScreen({ csrfToken, orderId, canConfigurePartnerRules
           <button type="button" className="min-h-11 px-4 underline" disabled={!!pending} onClick={() => { setReconcile(null); setAttested(false); }}>Закрыть форму сверки</button>
         </form>}</div>)}</section>
       {(order.nativeInventory || order.economicRegime === "DROPSHIP_MARKUP") && <OrderFinance orderId={order.id} request={request}
-        roles={order.roles} partnerName={party(order.roles?.stockOwnerPartnerId ?? null)}
+        roles={order.roles} partnerName={party(order.roles?.paymentRecipientPartnerId ?? order.settlementPartnerId ?? null)}
         onRecorded={() => setFactsRevision(revision => revision + 1)} />}
-      {order.roles?.stockOwnerPartnerId && canConfigurePartnerRules && <OrderPartnerSettlement orderId={order.id}
-        request={request} partnerName={party(order.roles.stockOwnerPartnerId)} refreshKey={factsRevision} />}
+      {(order.settlementPartnerId ?? order.roles?.stockOwnerPartnerId) && canConfigurePartnerRules && <OrderPartnerSettlement orderId={order.id}
+        request={request} partnerName={party(order.settlementPartnerId ?? order.roles?.stockOwnerPartnerId ?? null)} refreshKey={factsRevision} />}
       <section><h2 className="font-semibold">История статусов</h2><ol>{order.timeline.map((item) => <li key={item.status}>{statusLabel(item.status, order.pickupPoint)} · {date(item.at)}</li>)}</ol>
         {order.completionEligibleAt && <p>Автоматическое завершение возможно не раньше {date(order.completionEligibleAt)}.</p>}</section>
       <section className="flex flex-wrap gap-3">{order.allowedTransitions.map((target) => <button key={target} className="min-h-11 rounded bg-primary text-on-primary px-4"

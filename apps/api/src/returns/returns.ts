@@ -206,7 +206,7 @@ export class AdminReturnService {
             VALUES($1,$2,$3,'RETURN_REFUND',$4,$5,$6,'Completed return',$7)`,
           [randomUUID(), identity.order_id, `return:${id}:refund`, amount, id, actorUserId, now]);
           await reconcileOverpayment(client, identity.order_id, actorUserId, now);
-          if (roles?.stockOwnerPartnerId)
+          if (roles && (roles.stockOwnerPartnerId || roles.introducedByPartnerId))
             await reconcilePartnerSettlement(client, identity.order_id, actorUserId, { kind: "RETURN", id });
         }
         await client.query(`INSERT INTO events (id,type,aggregate_type,aggregate_id,dedupe_key,payload,created_at)

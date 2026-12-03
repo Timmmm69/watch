@@ -3,6 +3,7 @@ import { pickupPointSchema } from "./shop-settings.js";
 import { partnerRuleSnapshotSchema } from "./partner-rules.js";
 
 export * from "./shop-settings.js";
+export * from "./store-model.js";
 export * from "./partner-rules.js";
 export * from "./admin-partners.js";
 export * from "./owner-analytics.js";
@@ -182,6 +183,7 @@ export const dropshipCheckoutRequestSchema = deliveryCheckoutRequestSchema.omit(
     variantId: checkoutUuid,
     quantity: z.number().int().min(1).max(99),
     expectedDropshipPriceMinor: z.number().int().min(0).max(MAX_ORDER_TOTAL_MINOR),
+    roleVersion: z.number().int().positive().optional(),
     customerUnitPriceMinor: z.number().int().min(0).max(MAX_ORDER_TOTAL_MINOR)
   }).strict()).min(1).max(MAX_CART_LINES)
     .refine((items) => new Set(items.map((item) => item.variantId)).size === items.length, "Duplicate Variant IDs")

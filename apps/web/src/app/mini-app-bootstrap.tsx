@@ -19,7 +19,7 @@ import { AdminPartnersScreen } from "./admin-partners-client";
 import { AdminCatalogScreen } from "./admin-catalog-client";
 import { AdminProductScreen } from "./admin-product-client";
 import { AdminShopSettings } from "./admin-shop-settings";
-import type { ShopPresentation } from "@watch/contracts";
+import { salesChannels, type ShopPresentation } from "@watch/contracts";
 
 interface AuthResponse {
   nativeCommerce?: boolean;
@@ -32,6 +32,7 @@ interface AuthResponse {
   isOwner?: boolean;
   canConfigurePartnerRules?: boolean;
   shop?: ShopPresentation;
+  canBrowseCatalog?: boolean;
   launchTarget?: string;
 }
 
@@ -74,7 +75,8 @@ export function MiniAppBootstrap({ screen = "shop", orderId, returnId, payoutId,
       // Only a signed launch with a referral/offer query may redirect the buyer.
       // A session refresh's default `/shop` must preserve the current screen.
       const explicitShopTarget = Boolean(initData && result.launchTarget?.startsWith("/shop?"));
-      const target = explicitShopTarget ? result.launchTarget! : result.partner && result.shop?.partnersEnabled !== false ? "/partner" : "/shop";
+      const target = explicitShopTarget ? result.launchTarget! : result.isOwner && !result.shop ? "/admin/settings"
+        : result.partner && result.shop?.partnersEnabled !== false ? "/partner" : "/shop";
       if ((!launchNavigationHandled && explicitShopTarget) || window.location.pathname === "/") {
         launchNavigationHandled = true;
         if (target.startsWith("/shop") && screen === "shop") window.history.replaceState(null, "", target);
@@ -94,10 +96,23 @@ export function MiniAppBootstrap({ screen = "shop", orderId, returnId, payoutId,
     } else if (!state.auth?.partner) router.replace("/partner");
   };
   const partnersEnabled = state.auth?.shop?.partnersEnabled !== false;
+  const access = state.auth?.shop?.storeModel;
+  const channels = salesChannels(access, partnersEnabled);
+  const closed = access?.audience === "PARTNERS";
+  if (state.auth && ((closed && !state.auth.partner && (screen === "onboarding" || screen === "partner"))
+    || (state.auth.canBrowseCatalog === false && screen === "shop"))) {
+    return <main className="app-shell min-h-dvh space-y-4 bg-canvas text-ink">
+      <h1>Каталог закрыт</h1>
+      <p>{access?.closedReferral ? "Для покупки откройте действующую партнёрскую ссылку из Telegram."
+        : "Заказ для вас может оформить продавец."}</p>
+      <p>За доступом продавца обратитесь к владельцу магазина.</p>
+      <a className="underline" href="/orders">Мои заказы</a>
+    </main>;
+  }
   if (state.auth && !partnersEnabled && (screen === "onboarding" || (screen === "partner" && !state.auth.partner))) {
     return <main className="app-shell min-h-dvh bg-canvas text-ink"><p>Магазин принимает розничные заказы.</p><a href="/shop">В каталог</a></main>;
   }
-  if (state.auth && screen === "partner") return <PartnerDashboard auth={state.auth} onAccepted={accepted} partnersEnabled={partnersEnabled} />;
+  if (state.auth && screen === "partner") return <PartnerDashboard auth={state.auth} onAccepted={accepted} partnersEnabled={partnersEnabled} access={access} />;
   if (state.auth && screen === "onboarding") return <main className="app-shell min-h-dvh bg-canvas text-ink"><div className="mx-auto max-w-3xl"><PartnerOnboarding auth={state.auth} onAccepted={accepted} /></div></main>;
   if (state.auth && screen === "orders") return <OrdersScreen key={publicNumber ?? "list"} publicNumber={publicNumber} />;
   if (state.auth && screen === "partnerOrders") return state.auth.partner
@@ -138,9 +153,12 @@ export function MiniAppBootstrap({ screen = "shop", orderId, returnId, payoutId,
   // Retail checkout is always available. The partner workflow is an explicit mode so a
   // partner can also buy personally without exposing partner prices to that purchase.
   const partnerOrderMode = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("mode") === "partner";
-  if (state.auth && partnerOrderMode && screen === "checkout" && state.auth.shop?.partnersEnabled !== false && state.auth.shop?.fulfillment !== "PICKUP") return <DropshipCheckoutScreen csrfToken={state.auth.csrfToken}
+  if (state.auth && partnerOrderMode && screen === "checkout" && access && !channels.PARTNER)
+    return <main className="app-shell min-h-dvh bg-canvas text-ink"><p role="alert">Магазин отключил заказы, которые оформляет продавец.</p>
+      <a href="/partner">В партнёрский кабинет</a></main>;
+  if (state.auth && partnerOrderMode && screen === "checkout" && channels.PARTNER && state.auth.shop?.fulfillment !== "PICKUP") return <DropshipCheckoutScreen csrfToken={state.auth.csrfToken}
     supportContact={state.auth.supportContact} partner={state.auth.partner ?? null} termsReacceptRequired={state.auth.partnerTermsReacceptRequired ?? false} />;
-  if (state.auth && screen === "cart") return <CartScreen csrfToken={state.auth.csrfToken} />;
+  if (state.auth && screen === "cart") return <CartScreen csrfToken={state.auth.csrfToken} directOrders={channels.DIRECT} />;
   if (state.auth && screen === "checkout") return <CheckoutScreen csrfToken={state.auth.csrfToken} shop={state.auth.shop} />;
   if (state.auth) return <Storefront name={state.auth.user.firstName} csrfToken={state.auth.csrfToken}
     supportContact={state.auth.supportContact} nativeCommerce={state.auth.nativeCommerce ?? false} partner={state.auth.shop?.partnersEnabled === false ? null : state.auth.partner ?? null} partnerTermsReacceptRequired={state.auth.partnerTermsReacceptRequired ?? false} shop={state.auth.shop} />;

@@ -20,6 +20,8 @@ interface OrderDetail extends OrderSummary {
     partnerRuleSnapshot?: PartnerRuleSnapshot }[];
   fulfillment?: { recipientName: string | null; phone: string | null; address: string | null;
     comment: string | null; redactedAt: string | null } | null;
+  settlement?: { earningsAtCheckoutMinor: number; partnerReceivedPayment: boolean;
+    due: { amountMinor: number; partnerOwesShop: boolean } | null };
   supportContact: string;
   pickupPoint?: PickupPoint;
 }
@@ -81,13 +83,20 @@ export function OrdersScreen({ partner = false, blocked = false, publicNumber }:
       <h2 className="mt-5 text-lg font-bold">Товары</h2><ul className="space-y-3">{detail.items.map((item) => <li key={item.id} className="app-panel">
         <p>{item.title} · {item.sku}</p><p>{Object.entries(item.attributes).map(([key, value]) => `${key}: ${String(value)}`).join(", ")}</p>
         <p>{item.quantity} шт. × {money(item.unitPriceMinor, detail.currency)} = {money(item.lineTotalMinor, detail.currency)}</p>
-        {partner && <p>{detail.economicRegime === "DROPSHIP_MARKUP" ? "Ожидаемый заработок" : "Комиссия при оформлении"} за единицу: {money(item.partnerCommissionUnitSnapshotMinor ?? 0, detail.currency)}</p>}
+        {partner && !detail.settlement && <p>{detail.economicRegime === "DROPSHIP_MARKUP" ? "Ожидаемый заработок" : "Комиссия при оформлении"} за единицу: {money(item.partnerCommissionUnitSnapshotMinor ?? 0, detail.currency)}</p>}
         {partner && item.partnerRuleSnapshot && <p className="text-sm text-muted">
           {partnerRuleLabel(item.partnerRuleSnapshot.rule, detail.currency)} · версия {item.partnerRuleSnapshot.version}
         </p>}
         {partner && item.dropshipUnitPriceMinor != null && <p>Ваша цена при оформлении: {money(item.dropshipUnitPriceMinor, detail.currency)} · Цена покупателя при оформлении: {money(item.unitPriceMinor, detail.currency)}</p>}
       </li>)}</ul><p className="mt-5 text-xl">Итого: {money(detail.totalMinor, detail.currency)}</p>
-      {partner && <><p>{detail.economicRegime === "DROPSHIP_MARKUP" ? "Вознаграждение при оформлении" : "Комиссия при оформлении"}: {detail.commissionEligibleSnapshot ? "предусмотрена" : "не предусмотрена"}</p><p>{detail.economicRegime === "DROPSHIP_MARKUP" ? "Ожидаемый заработок при оформлении" : "Комиссия при оформлении за заказ"}: {money(detail.items.reduce((sum, item) => sum + (item.partnerCommissionUnitSnapshotMinor ?? 0) * item.quantity, 0), detail.currency)}</p><Link className="inline-flex min-h-11 items-center underline" href="/partner/earnings">Состояние начислений и возвратов</Link><p className="text-sm text-muted">Расчёт при оформлении не учитывает последующие отмены, возвраты и выплаты. Текущее состояние смотрите в начислениях.</p></>}
+      {partner && detail.settlement && <section className="app-panel mt-5" aria-label="Взаиморасчёт с магазином">
+        <h2 className="text-lg font-bold">Взаиморасчёт с магазином</h2>
+        <p>{detail.settlement.partnerReceivedPayment ? "Оплату покупателя принимаете вы." : "Оплату покупателя принимает магазин."}</p>
+        <p>Заработок при оформлении — {money(detail.settlement.earningsAtCheckoutMinor, detail.currency)}.</p>
+        <p>{detail.settlement.due ? (detail.settlement.due.partnerOwesShop ? "Вы должны магазину " : "Магазин должен вам ")
+          + money(detail.settlement.due.amountMinor, detail.currency) : "Долг по взаиморасчёту — 0."}</p>
+      </section>}
+      {partner && (!detail.settlement || detail.commissionEligibleSnapshot && detail.items.some(item => (item.partnerCommissionUnitSnapshotMinor ?? 0) > 0)) && <><p>{detail.economicRegime === "DROPSHIP_MARKUP" ? "Вознаграждение при оформлении" : "Комиссия при оформлении"}: {detail.commissionEligibleSnapshot ? "предусмотрена" : "не предусмотрена"}</p><p>{detail.economicRegime === "DROPSHIP_MARKUP" ? "Ожидаемый заработок при оформлении" : "Комиссия при оформлении за заказ"}: {money(detail.items.reduce((sum, item) => sum + (item.partnerCommissionUnitSnapshotMinor ?? 0) * item.quantity, 0), detail.currency)}</p><Link className="inline-flex min-h-11 items-center underline" href="/partner/earnings">Состояние начислений и возвратов</Link><p className="text-sm text-muted">Расчёт при оформлении не учитывает последующие отмены, возвраты и выплаты. Текущее состояние смотрите в начислениях.</p></>}
       {detail.pickupPoint && <section className="app-panel mt-5" aria-label="Точка самовывоза">
         <h2 className="text-lg font-bold">{detail.pickupPoint.name}</h2><p>{detail.pickupPoint.address}</p><p>{detail.pickupPoint.hours}</p>
       </section>}

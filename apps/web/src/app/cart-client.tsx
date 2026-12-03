@@ -29,7 +29,7 @@ export function CartFulfillmentSummary({ cart }: { cart: ContextualCart }) {
   if (!fulfillment) return null;
   return <section className="app-panel my-4 space-y-2" aria-label="Получение и оплата заказа">
     {fulfillment.issue === "SEPARATE_ORDERS" && <p role="alert" className="text-warning">
-      Оформите отдельный заказ для каждой группы. Товары из разных групп хранятся, выдаются или оплачиваются у разных участников.
+      Оформите отдельный заказ для каждой группы. У групп разные условия хранения, выдачи или расчёта.
       Оставьте одну группу в корзине, затем добавьте остальные товары для следующего заказа.
     </p>}
     {fulfillment.issue === "PARTNER_FULFILLMENT_UNAVAILABLE" && <p role="alert" className="text-warning">
@@ -144,7 +144,7 @@ export function useCart(csrfToken: string) {
   return { cart, error, errors, pending, readOnly, refresh, mutate };
 }
 
-export function CartScreen({ csrfToken }: { csrfToken: string }) {
+export function CartScreen({ csrfToken, directOrders = true }: { csrfToken: string; directOrders?: boolean }) {
   const { cart, error, errors, pending, readOnly, refresh, mutate } = useCart(csrfToken);
   const router = useRouter();
   const [contextError, setContextError] = useState("");
@@ -213,13 +213,14 @@ export function CartScreen({ csrfToken }: { csrfToken: string }) {
     {error && <p role="alert" className="mb-4 text-danger">{error}</p>}
     {cart?.purchaseContext?.channel === "REFERRAL" && <section className="app-panel mb-4" aria-label="Покупка по ссылке партнёра">
       <p>{cart.purchaseContext.available === false ? "Ссылка партнёра больше недоступна. Этот заказ нельзя оформить по ней." : `Вы покупаете по ссылке партнёра${cart.purchaseContext.partnerDisplayName ? ` ${cart.purchaseContext.partnerDisplayName}` : ""}. Цена для вас не меняется.`}</p>
-      <button disabled={contextPending || readOnly || pending.size > 0} className="mt-2 min-h-11 underline disabled:opacity-40" onClick={() => void selectContext("DIRECT")}>Покупать без ссылки партнёра</button>
+      {directOrders && <button disabled={contextPending || readOnly || pending.size > 0} className="mt-2 min-h-11 underline disabled:opacity-40" onClick={() => void selectContext("DIRECT")}>Покупать без ссылки партнёра</button>}
     </section>}
     {cart?.pendingReferral && <section className="app-panel mb-4" aria-label="Выбор источника покупки">
       <p>Вы открыли ссылку партнёра{cart.pendingReferral.partnerDisplayName ? ` ${cart.pendingReferral.partnerDisplayName}` : ""}. Выберите, к какой покупке отнести этот заказ.</p>
       <button disabled={contextPending || readOnly || pending.size > 0} className="mt-2 min-h-11 rounded-lg bg-primary text-on-primary px-4 disabled:opacity-40" onClick={() => void selectContext("REFERRAL")}>Продолжить по ссылке партнёра</button>
-      <button disabled={contextPending || readOnly || pending.size > 0} className="ml-3 min-h-11 underline disabled:opacity-40" onClick={() => void selectContext("DIRECT")}>Обычная покупка</button>
+      {directOrders && <button disabled={contextPending || readOnly || pending.size > 0} className="ml-3 min-h-11 underline disabled:opacity-40" onClick={() => void selectContext("DIRECT")}>Обычная покупка</button>}
     </section>}
+    {!directOrders && cart?.purchaseContext?.channel === "DIRECT" && !cart.pendingReferral && <p role="status">Для покупки нужна действующая партнёрская ссылка.</p>}
     {contextError && <p role="alert" className="mb-4 text-danger">{contextError}</p>}
     {contextPending && <p role="status" className="mb-4">Выбираем источник покупки…</p>}
     {contextRetry && <button disabled={contextPending || readOnly || pending.size > 0} className="mb-4 min-h-11 underline disabled:opacity-40"
@@ -279,11 +280,12 @@ export function ProductCartActions({ variants, currency, csrfToken }: {
     {selected && <p className="my-3">{money(selected.priceMinor, currency)}</p>}
     {selected && selected.availability !== "IN_STOCK" && <p className="mt-2 text-warning">Этот вариант сейчас нельзя заказать.</p>}
     {quantity >= 99 && <p className="mt-2 text-warning">Можно заказать не больше 99 единиц одного варианта.</p>}
+    {cart?.purchaseContext?.available === false && <p className="mt-2 text-warning">{cart.pendingReferral ? "Сначала выберите покупку по ссылке в корзине." : "Для заказа откройте действующую партнёрскую ссылку."}</p>}
     {added && <p role="status" className="mt-2 text-emerald-300">Добавлено в корзину.</p>}
     {(errors[selectedId] || error) && <p role="alert" className="mt-2 text-danger">{errors[selectedId] || error}</p>}
     <div role="group" aria-label="Действия с товаром" className="fixed inset-x-0 bottom-0 z-10 border-t border-hairline bg-canvas px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:static sm:mt-3 sm:border-0 sm:bg-transparent sm:p-0">
       <div className="mx-auto flex max-w-5xl items-center gap-3">
-        <button type="button" disabled={!cart || readOnly || !selected || selected.availability !== "IN_STOCK" || quantity >= 99 || pending.has(selectedId)}
+        <button type="button" disabled={!cart || cart.purchaseContext?.available === false || readOnly || !selected || selected.availability !== "IN_STOCK" || quantity >= 99 || pending.has(selectedId)}
           className="app-button app-button-primary min-h-11 min-w-0 flex-1 px-4 disabled:opacity-40 sm:flex-none" onClick={() => {
             setAdded(false); void mutate(selectedId, quantity + 1).then((success) => setAdded(Boolean(success)));
           }}>{pending.has(selectedId) ? "Добавление…" : "Добавить в корзину"}</button>

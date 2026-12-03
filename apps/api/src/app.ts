@@ -1,6 +1,7 @@
 import { ownerCreateSchema, ownerEditSchema, ownerStockSchema, ownerStatusSchema } from "@watch/contracts";
 import { partnerProductRuleInputSchema, partnerRulePreviewInputSchema, partnerShopRulesInputSchema,
-  previewPartnerReward, shopPreviewInputSchema, shopSettingsInputSchema } from "@watch/contracts";
+  previewPartnerReward, previewStoreSettlement, salesChannels, shopPreviewInputSchema, shopSettingsInputSchema,
+  type ShopPresentation } from "@watch/contracts";
 import { ShopSettingsConflict, type ShopSettingsService } from "./shop/settings.js";
 import { PartnerRulesError, type PartnerRulesService } from "./shop/partner-rules.js";
 import { FulfillmentRoleError, type FulfillmentRolesService } from "./shop/fulfillment-roles.js";
@@ -233,6 +234,15 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
         .send({ error: { code: "VALIDATION_ERROR", message: "Invalid request", details: {}, requestId: request.id } });
     const isOwner = (current: NonNullable<FastifyRequest["auth"]>) =>
       Boolean(shopSettings && current.user.telegramUserId === auth.ownerTelegramId && isAdmin(current, auth.adminIds()));
+    const canBrowse = async (shop: ShopPresentation | undefined, userId: string, privileged: boolean) =>
+      shop?.storeModel?.audience !== "PARTNERS" || privileged
+      || (shop.storeModel.closedReferral && await referral?.hasPurchaseLink(userId) === true);
+    const shopAccess = async (current: NonNullable<FastifyRequest["auth"]>, state: PartnerState) => {
+      if (!shopSettings) return {};
+      const shop = await shopSettings.presentation();
+      return { shop, isOwner: isOwner(current), canBrowseCatalog: await canBrowse(shop, current.user.id,
+        !!state.partner || isAdmin(current, auth.adminIds())) };
+    };
     if (shopSettings && auth.ownerTelegramId) {
       const requireOwner = async (request: FastifyRequest, reply: FastifyReply) => {
         reply.header("cache-control", "no-store");
@@ -243,6 +253,7 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
       const invalidSettings = (request: FastifyRequest, reply: FastifyReply) =>
         reply.code(400).send({ error: { code: "VALIDATION_ERROR", message: "Invalid shop settings", details: {}, requestId: request.id } });
       app.get("/api/v1/admin/shop-settings", { preHandler: [requireSession, requireOwner] }, () => shopSettings.get());
+      app.get("/api/v1/admin/shop-settings/model-partners", { preHandler: [requireSession, requireOwner] }, () => shopSettings.modelPartners());
       app.put("/api/v1/admin/shop-settings", { preHandler: [requireSession, requireOwner, requireCsrf] }, async (request, reply) => {
         const input = shopSettingsInputSchema.safeParse(request.body);
         if (!input.success) return invalidSettings(request, reply);
@@ -256,8 +267,11 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
         const input = shopPreviewInputSchema.safeParse(request.body);
         if (!input.success) return invalidSettings(request, reply);
         const { settings, unitPriceMinor, quantity, fulfillment } = input.data;
+        const issue = await shopSettings.validateModel(settings);
+        if (issue) return reply.code(409).send({ error: { code: "STORE_MODEL_INVALID", message: issue, details: {}, requestId: request.id } });
         return { shopName: settings.shopName, catalogLabel: settings.catalogLabel, currency: settings.currency,
-          timezone: settings.timezone, fulfillment, unitPriceMinor, quantity, totalMinor: unitPriceMinor * quantity };
+          timezone: settings.timezone, fulfillment, unitPriceMinor, quantity, totalMinor: unitPriceMinor * quantity,
+          ...(settings.storeModel?.scheme ? { settlement: previewStoreSettlement(settings.storeModel.scheme) } : {}) };
       });
       if (partnerRules) {
         const settingsPath = "/api/v1/admin/partner-rules";
@@ -365,8 +379,10 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
       }
       try {
         const identity = verifyTelegramInitData((body as { initData: string }).initData, auth.botToken!);
+        const shop = await shopSettings?.presentation();
+        const referralEnabled = salesChannels(shop?.storeModel, shop?.partnersEnabled).REFERRAL;
         const current = await auth.store.upsertUserAndIssueSession(identity, readSessionCookie(request.headers.cookie),
-          referral && await partnerProgramEnabled() ? (client, user) => referral.processLaunch(client, user, identity) : undefined);
+          referral && referralEnabled ? (client, user) => referral.processLaunch(client, user, identity) : undefined);
         reply.header("Set-Cookie", serializeSessionCookie(current.token, current.session.expiresAt,
           new URL(auth.appBaseUrl).protocol === "https:"));
         const state = await partnerState(current.user.id);
@@ -377,11 +393,12 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
           partner: state.partner, isAdmin: isAdmin(current, auth.adminIds()),
           nativeCommerce,
           supportContact,
-          ...(shopSettings ? { shop: await shopSettings.presentation(), isOwner: isOwner(current) } : {}),
+          ...await shopAccess(current, state),
           ...(partnerRules && isOwner(current) ? { canConfigurePartnerRules: true } : {}),
           partnerTermsReacceptRequired: state.partnerTermsReacceptRequired,
           csrfToken: deriveCsrfToken(auth.csrfSecret, current.session.id),
-          launchTarget: current.launchTarget ?? (state.partner ? "/partner" : "/shop")
+          launchTarget: current.launchTarget ?? (identity.startParam?.startsWith("r_") && !referralEnabled
+            ? "/shop?referral=unavailable" : state.partner ? "/partner" : "/shop")
         };
       } catch (error) {
         if (error instanceof InvalidTelegramInitData || error instanceof BlockedUserError) {
@@ -410,7 +427,7 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
         partner: state.partner,
         nativeCommerce,
         supportContact,
-        ...(shopSettings ? { shop: await shopSettings.presentation(), isOwner: isOwner(current) } : {}),
+        ...await shopAccess(current, state),
         ...(partnerRules && isOwner(current) ? { canConfigurePartnerRules: true } : {}),
         isAdmin: isAdmin(current, auth.adminIds()),
         partnerTermsReacceptRequired: state.partnerTermsReacceptRequired,
@@ -575,6 +592,9 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
           return reply.code(400).send({ error: { code: "VALIDATION_ERROR", message: "Invalid onboarding request", details: {}, requestId: request.id } });
         }
         const result = await partner.onboard(request.auth!.user.id, parsed.data.documentId, parsed.data.documentVersion);
+        if (result.kind === "closed") return reply.code(403).send({
+          error: { code: "PARTNER_ACCESS_CLOSED", message: "Свяжитесь с владельцем, чтобы получить доступ продавца.", details: {}, requestId: request.id },
+        });
         if (result.kind === "stale") {
           return reply.code(409).send({ error: { code: "TERMS_VERSION_CHANGED", message: "Partner Terms version changed", details: { currentDocument: result.currentDocument }, requestId: request.id } });
         }
@@ -584,7 +604,8 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
 
     if (referral) {
       app.post("/api/v1/partner/referral-links", { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
-        if (!await partnerProgramEnabled()) return reply.code(403).send({
+        const shop = await shopSettings?.presentation();
+        if (!salesChannels(shop?.storeModel, shop?.partnersEnabled).REFERRAL) return reply.code(403).send({
           error: { code: "PARTNER_PROGRAM_DISABLED", message: "Partner program disabled", details: {}, requestId: request.id }
         });
         const body = request.body;
@@ -869,8 +890,19 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
     if (catalog) {
       const service = catalog.service;
       const requireAdmin = createRequireAdmin(auth.adminIds);
+      const requireCatalogAccess = async (request: FastifyRequest, reply: FastifyReply) => {
+        const shop = await shopSettings?.presentation();
+        if (!shop?.storeModel) return;
+        const current = request.auth!;
+        const state = await partnerState(current.user.id);
+        const partnerView = (request.query as { view?: unknown }).view === "partner";
+        const allowed = partnerView ? shop.partnersEnabled && !!state.partner
+          : await canBrowse(shop, current.user.id, !!state.partner || isAdmin(current, auth.adminIds()));
+        if (!allowed) return reply.code(403).send({ error: { code: "CATALOG_ACCESS_CLOSED",
+          message: "Каталог закрыт. Откройте действующую ссылку на покупку или свяжитесь с продавцом.", details: {}, requestId: request.id } });
+      };
 
-      app.get("/api/v1/catalog/categories", { preHandler: requireSession }, async () => {
+      app.get("/api/v1/catalog/categories", { preHandler: [requireSession, requireCatalogAccess] }, async () => {
         return service.listStorefrontCategories();
       });
 
@@ -884,7 +916,7 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
         return context;
       };
 
-      app.get("/api/v1/catalog/products", { preHandler: [requireSession] }, async (request, reply) => {
+      app.get("/api/v1/catalog/products", { preHandler: [requireSession, requireCatalogAccess] }, async (request, reply) => {
         const parsed = storefrontProductsQuerySchema.safeParse(request.query ?? {});
         if (!parsed.success) {
           return reply.code(400).send({
@@ -897,7 +929,7 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
         return service.listStorefrontProducts(parsed.data, partnerContext);
       });
 
-      app.get("/api/v1/catalog/products/:slug", { preHandler: [requireSession] }, async (request, reply) => {
+      app.get("/api/v1/catalog/products/:slug", { preHandler: [requireSession, requireCatalogAccess] }, async (request, reply) => {
         const slug = (request.params as { slug?: string }).slug ?? "";
         try {
           const partnerContext = (request.query as { view?: unknown }).view === "partner"
@@ -1127,11 +1159,11 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
           } finally { await staged?.cleanup(); }
         });
 
-        app.get("/api/v1/catalog/assets/:id/media", { preHandler: requireSession }, async (request, reply) => {
+        app.get("/api/v1/catalog/assets/:id/media", { preHandler: [requireSession, requireCatalogAccess] }, async (request, reply) => {
           const id = (request.params as { id?: string }).id;
           if (!validUuid(id)) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "Asset not found", details: {}, requestId: request.id } });
           try {
-            const partnerAccess = partner ? (await partner.loadState(request.auth!.user.id)).partner !== null : false;
+            const partnerAccess = await partnerProgramEnabled() && (await partnerState(request.auth!.user.id)).partner !== null;
             const media = await assetService.media(id, partnerAccess, isAdmin(request.auth!, auth.adminIds()));
             return reply.header("Content-Type", media.mimeType)
               .header("Content-Length", media.sizeBytes)

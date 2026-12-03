@@ -108,7 +108,10 @@ export class AdminOrderService {
     const rolePartners = roles ? (await this.pool.query<{id: string; name: string}>(`
       SELECT p.id, concat_ws(' ',u.first_name,u.last_name) AS name FROM partners p JOIN users u ON u.id=p.user_id
       WHERE p.id=ANY($1::uuid[])`, [[...new Set(Object.values(roles).filter(id => !!id))]])).rows : [];
-    return { ...order, ...(roles ? { roles, rolePartners } : {}),
+    const settlementPartnerId = roles?.stockOwnerPartnerId ?? (roles?.introducedByPartnerId
+      && (await this.pool.query(`SELECT 1 FROM order_item_shop_shares s JOIN order_items i ON i.id=s.order_item_id
+        WHERE i.order_id=$1 LIMIT 1`, [id])).rowCount ? roles.introducedByPartnerId : null);
+    return { ...order, ...(roles ? { roles, rolePartners, settlementPartnerId } : {}),
       allowedTransitions: managedByPartner ? order.allowedTransitions.filter(target => target === "CANCELLED") : order.allowedTransitions,
       fulfillment, items, reservations: reservations.map((reservation) => ({ ...reservation,
       allowedManualTargets: this.reconciliationMode === "MANUAL" && !usesNativeInventory(row) && reservation.economic_regime === "LEGACY_FIXED" && reservation.status === "ACTIVE"
@@ -219,7 +222,7 @@ export class AdminOrderService {
       if (target === "DELIVERED") await holdOrderCommissions(client,id,updated.completion_eligible_at!,now);
       if (target === "CANCELLED" && usesNativeInventory(row)) {
         await reconcileOverpayment(client,id,actorUserId,now);
-        if (roles?.stockOwnerPartnerId) await reconcilePartnerSettlement(client, id, actorUserId, { kind: "CANCEL", id });
+        if (roles && (roles.stockOwnerPartnerId || roles.introducedByPartnerId)) await reconcilePartnerSettlement(client, id, actorUserId, { kind: "CANCEL", id });
       }
       if (target === "CANCELLED")
         await reverseOrderCommissions(client,id,`order:${id}:${target.toLowerCase()}`,now);

@@ -6,11 +6,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { PartnerEarnings } from "./earnings-client";
 import { orderStatuses } from "./order-status";
 import { ShopContact } from "./shop-contact";
+import { salesChannels, type ShopPresentation, type StoreAccess } from "@watch/contracts";
 
 type Terms = { id: string; version: string; sha256: string; contentMarkdown: string; effectiveAt: string };
 type Partner = { id: string; status: "ACTIVE" | "BLOCKED" };
 export type PartnerAuth = { user: { firstName: string }; partner?: Partner | null;
-  partnerTermsReacceptRequired?: boolean; csrfToken: string; isAdmin?: boolean; launchTarget?: string; nativeCommerce?: boolean; supportContact?: string };
+  partnerTermsReacceptRequired?: boolean; csrfToken: string; isAdmin?: boolean; launchTarget?: string; nativeCommerce?: boolean;
+  supportContact?: string; shop?: ShopPresentation };
 
 export function partnerReacceptUrl() {
   return `/partner/onboarding?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`;
@@ -72,7 +74,8 @@ export function PartnerOnboarding({ auth, onAccepted }: { auth: PartnerAuth; onA
   };
   return <section className="app-panel my-6 space-y-4" aria-label="Условия партнёрской программы">
     <h1>{reaccept ? "Принять новые условия" : "Продавать с нами"}</h1>
-    <p>Есть два независимых способа продажи: оформляйте заказ клиенту по согласованной цене или делитесь своей ссылкой на магазин и товар. По ссылке покупатель видит обычную цену магазина, а вам начисляется установленная комиссия. Магазин получает оплату по заказу; выплаты партнёрам выполняются отдельно после доставки, проверки оплаты и учёта возвратов.</p>
+    {auth.shop?.storeModel ? <p>Доступные способы продажи будут в кабинете. Условия оплаты и возврата смотрите при оформлении заказа.</p>
+      : <p>Есть два независимых способа продажи: оформляйте заказ клиенту по согласованной цене или делитесь своей ссылкой на магазин и товар. По ссылке покупатель видит обычную цену магазина, а вам начисляется установленная комиссия. Магазин получает оплату по заказу; выплаты партнёрам выполняются отдельно после доставки, проверки оплаты и учёта возвратов.</p>}
     {error && <p role="alert" className="text-warning">{error}</p>}
     {!document ? <><p role="status">Загрузка условий…</p><button className="min-h-11 underline" disabled={pending} onClick={() => { setError(""); void loadTerms(); }}>Повторить загрузку</button></> : <>
       <p>Версия: {document.version} · Действует с {new Date(document.effectiveAt).toLocaleDateString("ru-BY")}</p>
@@ -87,14 +90,15 @@ export function PartnerOnboarding({ auth, onAccepted }: { auth: PartnerAuth; onA
   </section>;
 }
 
-export function PartnerDashboard({ auth, onAccepted, partnersEnabled = true }: {
-  auth: PartnerAuth; onAccepted: (auth: PartnerAuth) => void; partnersEnabled?: boolean;
+export function PartnerDashboard({ auth, onAccepted, partnersEnabled = true, access }: {
+  auth: PartnerAuth; onAccepted: (auth: PartnerAuth) => void; partnersEnabled?: boolean; access?: StoreAccess | undefined;
 }) {
   const router = useRouter();
   const [link, setLink] = useState(""), [error, setError] = useState(""), [pending, setPending] = useState(false);
   const [orders, setOrders] = useState<{ publicNumber: string; status: string; totalMinor: number; currency: string }[] | null>(null);
   const [ordersError, setOrdersError] = useState(false), [retry, setRetry] = useState(0);
   const blocked = auth.partner?.status === "BLOCKED";
+  const channels = salesChannels(access, partnersEnabled);
   useEffect(() => {
     if (!auth.partner) return;
     const controller = new AbortController(); setOrdersError(false);
@@ -105,7 +109,7 @@ export function PartnerDashboard({ auth, onAccepted, partnersEnabled = true }: {
     return () => controller.abort();
   }, [auth.partner?.id, retry]);
   const getLink = async () => {
-    if (pending || blocked || !partnersEnabled || auth.partnerTermsReacceptRequired) return;
+    if (pending || blocked || !channels.REFERRAL || auth.partnerTermsReacceptRequired) return;
     setPending(true); setError("");
     try {
       const response = await fetch("/api/v1/partner/referral-links", { method: "POST", credentials: "same-origin", cache: "no-store",
@@ -126,9 +130,14 @@ export function PartnerDashboard({ auth, onAccepted, partnersEnabled = true }: {
          <Link href="/shop">Выбрать часы</Link><Link href="/partner/orders">Заказы</Link><Link href="/partner/fulfillment">Исполнение</Link><Link href="/partner/earnings">Доходы</Link><Link href="/partner/payouts">Выплаты</Link>
       </nav>
       <ShopContact contact={auth.supportContact} label="Поддержка партнёров" />
-      {partnersEnabled && !blocked && <section className="app-panel space-y-3"><h2 className="text-lg font-bold">Два способа продажи</h2><p>Оформите заказ клиенту сами: вы укажете согласованную цену и получателя. Или поделитесь реферальной ссылкой: покупатель оформит заказ по розничной цене магазина, а комиссия будет учтена отдельно.</p><Link className="app-button app-button-primary" href="/shop?mode=partner">Оформить заказ клиенту</Link><Link className="ml-4 inline-flex min-h-11 items-center underline" href="/shop?mode=partner">Открыть ссылки и материалы</Link></section>}
+      {!blocked && (channels.PARTNER || channels.REFERRAL) && <section className="app-panel space-y-3">
+        <h2 className="text-lg font-bold">{channels.PARTNER && channels.REFERRAL ? "Два способа продажи" : "Продажа клиентам"}</h2>
+        {!access && <p>Оформите заказ клиенту сами: вы укажете согласованную цену и получателя. Или поделитесь реферальной ссылкой: покупатель оформит заказ по розничной цене магазина, а комиссия будет учтена отдельно.</p>}
+        {channels.PARTNER && <Link className="app-button app-button-primary" href="/shop?mode=partner">Оформить заказ клиенту</Link>}
+        {channels.REFERRAL && <Link className="ml-4 inline-flex min-h-11 items-center underline" href="/shop?mode=partner">Открыть ссылки и материалы</Link>}
+      </section>}
       <PartnerEarnings compact blocked={blocked} />
-      {partnersEnabled && <section aria-label="Партнёрская ссылка" className="app-panel"><h2 className="text-lg font-bold">Ваша ссылка на магазин</h2>
+      {channels.REFERRAL && <section aria-label="Партнёрская ссылка" className="app-panel"><h2 className="text-lg font-bold">Ваша ссылка на магазин</h2>
         <button className="app-button app-button-primary mt-3 min-h-11 px-4 disabled:opacity-40" disabled={pending || blocked || !!auth.partnerTermsReacceptRequired} onClick={() => void getLink()}>Получить ссылку</button>
         {link && <><p className="mt-3 break-all">{link}</p><button className="min-h-11 underline" onClick={() => { void navigator.clipboard.writeText(link).catch(() => setError("Не удалось скопировать. Скопируйте показанную ссылку вручную.")); }}>Скопировать ссылку</button></>}
         {error && <p role="alert">{error}</p>}

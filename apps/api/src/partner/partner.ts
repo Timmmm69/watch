@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import type { LegalDocuments } from "../legal/legal.js";
+import { lockShopSettings, shopCheckoutProfile } from "../shop/settings.js";
 
 export type PartnerStatus = "ACTIVE" | "BLOCKED";
 
@@ -16,6 +17,7 @@ export interface PartnerState {
 
 export type OnboardResult =
   | { kind: "ok"; partner: PartnerSummary }
+  | { kind: "closed" }
   | { kind: "stale"; currentDocument: { id: string; version: string } };
 
 export function partnerTermsCurrent(requiresReacceptance: boolean, currentAccepted: boolean): boolean {
@@ -38,7 +40,8 @@ interface PartnerRow {
 export class PartnerService {
   constructor(
     private readonly pool: Pool,
-    private readonly legal: LegalDocuments
+    private readonly legal: LegalDocuments,
+    private readonly configurableShop = false
   ) {}
 
   async loadState(userId: string): Promise<PartnerState> {
@@ -60,6 +63,15 @@ export class PartnerService {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      if (this.configurableShop) {
+        await lockShopSettings(client);
+        const profile = await shopCheckoutProfile(client);
+        if (profile?.partners_enabled === false || (profile?.store_model?.audience === "PARTNERS"
+          && !(await client.query("SELECT 1 FROM partners WHERE user_id=$1", [userId])).rowCount)) {
+          await client.query("ROLLBACK");
+          return { kind: "closed" };
+        }
+      }
       const inserted = await client.query<PartnerRow>(`
         INSERT INTO partners (user_id, id) VALUES ($1, $2)
         ON CONFLICT (user_id) DO NOTHING

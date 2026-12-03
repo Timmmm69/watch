@@ -33,7 +33,7 @@ export function OrderFinance({ orderId, request, roles, partnerName, onRecorded 
     let payload: Record<string, unknown>;
     if (review) payload = { reason, confirmed, expenseEntryCount: facts.expenseEntryCount, reviewedTotalMinor: facts.recordedExpensesMinor };
     else payload = { kind, amountMinor: Number(amount), reference, reason, occurredAt, confirmed,
-      ...(mode === "money" && roles?.stockOwnerPartnerId ? { cashHolderPartnerId: roles.paymentRecipientPartnerId } : {}),
+      ...(mode === "money" && (roles?.stockOwnerPartnerId || roles?.paymentRecipientPartnerId) ? { cashHolderPartnerId: roles.paymentRecipientPartnerId } : {}),
       ...(kind === "REFUND" ? { obligationId: obligation } : {}),
       ...(original ? mode === "money" ? { correctsEntryId: original } : { correctsExpenseId: original } : {}) };
     const signature = JSON.stringify({ mode: review ? "review" : mode, ...payload });
@@ -63,14 +63,14 @@ export function OrderFinance({ orderId, request, roles, partnerName, onRecorded 
       <p>Прямые расходы по заказу: {facts.expensesMinor === null ? "не проверены" : money(facts.expensesMinor)}. Записано: {money(facts.recordedExpensesMinor)}.</p>
       <ul>{facts.obligations.filter(o => o.outstandingMinor > 0).map(o => <li key={o.id}>{o.kind === "OVERPAYMENT" ? "Переплата" : "Возмещение возврата"}: {money(o.outstandingMinor)}</li>)}</ul>
       <ul aria-label="Поступления и возвраты денег">{facts.money.map(row => <li key={row.id} className="break-words">{kinds[row.kind]}: {money(row.amountMinor)}
-        {roles?.stockOwnerPartnerId && <> · Касса — {row.cashHolderPartnerId ? partnerName : "Магазин"}</>}
+        {(roles?.stockOwnerPartnerId || roles?.paymentRecipientPartnerId) && <> · Касса — {row.cashHolderPartnerId ? partnerName : "Магазин"}</>}
         {" · "}{row.reference} · {row.occurredAt} · оператор {row.actorUserId}</li>)}</ul>
       <ul aria-label="Прямые расходы">{facts.expenses.map(row => <li key={row.id} className="break-all">{kinds[row.kind]}: {money(row.amountMinor)} · {row.reference} · {row.occurredAt} · оператор {row.actorUserId}</li>)}</ul>
       <form onSubmit={submit} className="space-y-3">
         <fieldset disabled={pending} className="space-y-3">
           <label className="block">Раздел учёта<select className="block min-h-11 w-full bg-slate-800" value={mode} onChange={e => { const next=e.target.value as typeof mode; setMode(next); setKind(next === "money" ? "RECEIPT" : "DELIVERY"); setOriginal(""); setAmount(""); }}><option value="money">Деньги покупателя</option><option value="expense">Прямой расход</option></select></label>
           <label className="block">Тип операции<select className="block min-h-11 w-full bg-slate-800" value={kind} onChange={e => { setKind(e.target.value); setOriginal(""); setAmount(""); }}>{(mode === "money" ? ["RECEIPT","REFUND","CORRECTION"] : ["DELIVERY","PACKAGING","PAYMENT_FEE","OTHER"]).map(k => <option key={k} value={k}>{kinds[k]}</option>)}</select></label>
-          {mode === "money" && roles?.stockOwnerPartnerId && <p>Касса по условиям заказа — {roles.paymentRecipientPartnerId ? partnerName : "Магазин"}.</p>}
+          {mode === "money" && (roles?.stockOwnerPartnerId || roles?.paymentRecipientPartnerId) && <p>Касса по условиям заказа — {roles.paymentRecipientPartnerId ? partnerName : "Магазин"}.</p>}
           {(kind === "CORRECTION" || mode === "expense") && <label className="block">Запись для исправления<select className="block min-h-11 w-full bg-slate-800" required={kind === "CORRECTION"} value={original} onChange={e => { setOriginal(e.target.value); const row=originals?.find(r=>r.id===e.target.value); if(row) { setAmount(String(-row.amountMinor)); if(mode === "expense") setKind(row.kind); } }}><option value="">Новая операция</option>{originals?.map(row => <option key={row.id} value={row.id}>{row.reference} · {money(row.amountMinor)}</option>)}</select></label>}
           {kind === "REFUND" && <label className="block">Обязательство<select className="block min-h-11 w-full bg-slate-800" required value={obligation} onChange={e => setObligation(e.target.value)}><option value="">Выберите</option>{facts.obligations.filter(o=>o.outstandingMinor>0).map(o=><option key={o.id} value={o.id}>{o.kind === "OVERPAYMENT" ? "Переплата" : "Возврат"}: {money(o.outstandingMinor)}</option>)}</select></label>}
           <label className="block">Сумма в копейках {facts.currency ?? "BYN"}<input className="block min-h-11 w-full bg-slate-800" type="number" step="1" min="-2000000000" max="2000000000" required value={amount} onChange={e=>setAmount(e.target.value)} /></label>

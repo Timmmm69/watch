@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { rublesToMinor, shopSettingsInputSchema, type ShopPickupPoint, type ShopSettings, type ShopSettingsInput } from "@watch/contracts";
 import { buttonClass, Field, inputClass } from "./admin-catalog-common";
 import { AdminPartnerRules } from "./admin-partner-rules";
+import { AdminStoreModel, modelFormIssue } from "./admin-store-model";
 
 type Preview = {
   shopName: string; catalogLabel: string; currency: string; fulfillment: "DELIVERY" | "PICKUP";
@@ -49,6 +50,8 @@ export function AdminShopSettings({ csrfToken, canConfigurePartnerRules }: { csr
 
   function validated(): ShopSettingsInput {
     if (!settings) throw new Error("Откройте настройки магазина.");
+    const issue = modelFormIssue(settings);
+    if (issue) throw new Error(issue);
     const { effectiveAt, ...input } = settings;
     const parsed = shopSettingsInputSchema.safeParse(input);
     if (!parsed.success) {
@@ -84,12 +87,13 @@ export function AdminShopSettings({ csrfToken, canConfigurePartnerRules }: { csr
           throw new Error("Настройки уже изменены в другом окне. Ваши поля остались здесь. Сверьте их перед обновлением.");
         }
         if (failure?.code === "RUB_PARTNERS_UNAVAILABLE") throw new Error("Для магазина с расчётами в RUB выберите прямую розницу.");
+        if (failure?.code === "STORE_MODEL_INVALID") throw new Error(failure.details?.message ?? failure.message);
         if (failure?.code === "CURRENCY_BLOCKED") {
-          const { orders, returns, refunds, partnerAccounts, valuedStock, suggestedEffectiveAt } = failure.details;
+          const { orders, returns, refunds, partnerAccounts, settlements, valuedStock, suggestedEffectiveAt } = failure.details;
           const date = new Date(suggestedEffectiveAt).toLocaleDateString("ru", { timeZone: input.timezone });
           throw new Error(`Смена валюты ждёт сверки. Открытые заказы: ` + orders +
             ", открытые возвраты: " + returns + ", возвраты денег: " + refunds + ", расчёты партнёров: " + partnerAccounts +
-            ", позиции с себестоимостью: " + valuedStock + ". Повторите после закрытия, ориентир " + date + ".");
+            ", открытые переводы: " + (settlements ?? 0) + ", позиции с себестоимостью: " + valuedStock + ". Повторите после закрытия, ориентир " + date + ".");
         }
         throw new Error(isPreview ? "Проверьте пробную цену и количество." : "Не удалось сохранить настройки.");
       }
@@ -163,10 +167,10 @@ export function AdminShopSettings({ csrfToken, canConfigurePartnerRules }: { csr
         {pickupPoints.length < 10 && <button type="button" className={buttonClass}
           onClick={() => edit({ pickupPoints: [...pickupPoints, { id: crypto.randomUUID(), name: "", address: "", hours: "", enabled: true }] })}>Добавить точку самовывоза</button>}
       </fieldset>}
-      <label className="flex min-h-11 items-center gap-3">
+      {!settings.storeModel && <label className="flex min-h-11 items-center gap-3">
         <input type="checkbox" checked={settings.partnersEnabled} onChange={(event) => edit({ partnersEnabled: event.target.checked })} />
         Работаю с партнёрами
-      </label>
+      </label>}
       <Field label="Валюта магазина">
         <select className={inputClass} value={settings.currency} onChange={(event) => edit({ currency: event.target.value })}>
           {!["BYN", "RUB"].includes(settings.currency) && <option value={settings.currency}>{settings.currency}</option>}
@@ -182,7 +186,8 @@ export function AdminShopSettings({ csrfToken, canConfigurePartnerRules }: { csr
         После смены валюты опубликованные карточки станут черновиками, текущие корзины очистятся.
         Назначьте цены в новой валюте перед публикацией.
       </p>}
-      <button className={buttonClass} disabled={pending || conflicted}>Сохранить настройки</button>
+      <AdminStoreModel key={settings.version} settings={settings} onChange={edit} />
+      <button className={buttonClass} disabled={pending || conflicted || !!modelFormIssue(settings)}>Сохранить настройки</button>
     </form>}
     {canConfigurePartnerRules && original?.partnersEnabled && original.currency === "BYN" &&
       <AdminPartnerRules csrfToken={csrfToken} timezone={original.timezone} />}
