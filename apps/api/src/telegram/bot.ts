@@ -6,6 +6,8 @@ interface BotConfig {
   token: string;
   appBaseUrl: string;
   supportContact: string;
+  sellerContact?: string | undefined;
+  sellerAdmissionConfigured?: boolean;
   nativeCommerce?: boolean;
   shop?: ShopPresentation | undefined;
   ownerTelegramId?: string | undefined;
@@ -56,13 +58,13 @@ export async function processTelegramUpdate(pool: Pool, payload: unknown, config
   const native = config.nativeCommerce ?? false;
   const blocked = partner && user?.partner_status === "BLOCKED";
   const button = (text: string, path: string) => ({ text, web_app: { url: new URL(path, config.appBaseUrl).toString() } });
-  const contact = config.supportContact.trim();
+  const contact = (partner ? config.sellerContact ?? config.supportContact : config.supportContact).trim();
   let supportUrl: string | undefined;
   if (/^@[a-zA-Z0-9_]+$/.test(contact)) supportUrl = `https://t.me/${contact.slice(1)}`;
   else {
     try {
       const url = new URL(contact);
-      if (url.protocol === "https:" || url.protocol === "http:") supportUrl = url.href;
+      if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password) supportUrl = url.href;
     } catch { /* Non-link contacts remain available in the message text. */ }
   }
   const supportMenu = native && supportUrl
@@ -135,7 +137,8 @@ export async function processTelegramUpdate(pool: Pool, payload: unknown, config
     if (!account && access.audience === "PARTNERS" && command !== "/orders") {
       text = access.closedReferral ? "Каталог закрыт. Для покупки откройте действующую ссылку продавца из Telegram."
         : "Каталог закрыт. Для заказа свяжитесь с продавцом.";
-      keyboard = [history, ...supportMenu];
+      keyboard = [history, ...supportMenu, ...(config.sellerAdmissionConfigured
+        ? [[button("Стать продавцом", "/partner/onboarding")]] : [])];
     } else if (account && ["/start", "/help", "/catalog"].includes(command!)) {
       const usesCatalog = channels.PARTNER || channels.REFERRAL;
       text = [
@@ -157,7 +160,7 @@ export async function processTelegramUpdate(pool: Pool, payload: unknown, config
     text = "Доступ к приложению ограничен. Обратитесь в поддержку.";
     keyboard = [];
   }
-  text += `\n\nПоддержка: ${config.supportContact}`;
+  if (contact) text += `\n\nПоддержка: ${contact}`;
   try {
     await send("sendMessage", { chat_id: chat.id, text,
       ...(keyboard.length ? { reply_markup: { inline_keyboard: keyboard } } : {}) });

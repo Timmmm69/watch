@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { partnerGuideVersionSchema, partnerInviteTokenSchema } from "./partner-admission.js";
+export * from "./partner-admission.js";
 import { pickupPointSchema } from "./shop-settings.js";
 import { partnerRuleSnapshotSchema } from "./partner-rules.js";
 
@@ -79,7 +81,9 @@ export const partnerSummarySchema = z.object({
 export const partnerOnboardingRequestSchema = z.object({
   documentId: z.string().uuid(),
   documentVersion: z.string().min(1).max(64),
-  accept: z.literal(true)
+  accept: z.literal(true),
+  guideVersion: partnerGuideVersionSchema.optional(),
+  inviteToken: partnerInviteTokenSchema.optional(),
 });
 
 export const supplierStatusSchema = z.enum(["ACTIVE", "INACTIVE"]);

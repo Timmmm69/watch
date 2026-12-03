@@ -60,6 +60,9 @@ import { type AssetService, StorageUnavailableError } from "./catalog/assets.js"
 import { stageMedia } from "./catalog/media-upload.js";
 import type { LegalDocumentProjection } from "./legal/legal.js";
 import type { OnboardResult, PartnerState } from "./partner/partner.js";
+import { PartnerAdmissionError, type PartnerAdmissionService } from "./partner/admission.js";
+import { partnerAdmissionPreviewSchema, partnerAdmissionSettingsSchema, partnerApplicationDecisionSchema,
+  partnerApplicationSchema, partnerInviteInputSchema, partnerInviteLaunchSchema } from "@watch/contracts";
 import { AdminPartnerError, type AdminPartnerService } from "./partner/admin.js";
 import { adminPartnerListQuerySchema, adminPartnerPageQuerySchema, adminPartnerMutationSchema,
   adminPartnerListResponseSchema, adminPartnerDetailSchema, adminPartnerStateSchema } from "@watch/contracts";
@@ -85,6 +88,7 @@ export type InventoryApi = Pick<InventoryService, "listItems" | "listSyncRuns">;
 export interface AppDependencies {
   shopSettings?: ShopSettingsService;
   partnerRules?: PartnerRulesService;
+  partnerAdmission?: PartnerAdmissionService;
   fulfillmentRoles?: FulfillmentRolesService;
   partnerFulfillment?: PartnerFulfillmentService;
   partnerSettlement?: PartnerSettlementService;
@@ -108,7 +112,7 @@ export interface AppDependencies {
   legal?: { getCurrent: (type: LegalDocumentType) => Promise<LegalDocumentProjection | null> };
   partner?: {
     loadState: (userId: string) => Promise<PartnerState>;
-    onboard: (userId: string, documentId: string, documentVersion: string) => Promise<OnboardResult>;
+    onboard: (userId: string, documentId: string, documentVersion: string, guideVersion?: string, inviteToken?: string) => Promise<OnboardResult>;
   };
   referral?: ReferralService;
   catalog?: { service: CatalogApi };
@@ -127,7 +131,7 @@ export interface AppDependencies {
   webhook?: { secret: string; inbox: Pick<TelegramInbox, "insert"> };
 }
 
-export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partnerFulfillment, partnerSettlement, ownerCatalog,
+export function createApp({ shopSettings, partnerRules, partnerAdmission, fulfillmentRoles, partnerFulfillment, partnerSettlement, ownerCatalog,
   checkReadiness, logger = true, nativeCommerce = false, supportContact = "", trustedProxyIp, auth, legal, partner, referral,
   catalog, inventory, assets, cart, checkout, buyerCheckout, partnerCheckout, orders, returns, orderViews,
   earnings, payouts, webhook, analytics, adminPartners, money }: AppDependencies) {
@@ -213,6 +217,21 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
     const partnerState = (userId: string) =>
       partner ? partner.loadState(userId) : Promise.resolve<PartnerState>({ partner: null, partnerTermsReacceptRequired: false });
     const partnerProgramEnabled = async () => (await shopSettings?.presentation())?.partnersEnabled !== false;
+    const admissionResponse = async (request: FastifyRequest, reply: FastifyReply, work: () => Promise<unknown>) => {
+      reply.header("Cache-Control", "no-store");
+      try { return await work(); }
+      catch (error) {
+        if (!(error instanceof PartnerAdmissionError)) throw error;
+        return reply.code(error.code === "NOT_FOUND" ? 404 : error.code === "PARTNER_PROGRAM_DISABLED" ? 403 : 409)
+          .send({ error: { code: error.code, message: error.message, details: {}, requestId: request.id } });
+      }
+    };
+    const invalidAdmission = (request: FastifyRequest, reply: FastifyReply) =>
+      reply.code(400).send({ error: { code: "VALIDATION_ERROR", message: "Invalid onboarding request", details: {}, requestId: request.id } });
+    const admissionSession = async (state: PartnerState) => partnerAdmission ? {
+      partnerAdmissionEnabled: true, partnerGuideReacceptRequired: state.partnerGuideReacceptRequired ?? false,
+      ...(state.partner ? { sellerContact: await partnerAdmission.sellerContact() } : {}),
+    } : {};
     const payoutConfiguration = async () => await payouts?.currentConfiguration?.() ?? payouts?.configuration;
     const fulfillmentResponse = async (request: FastifyRequest, reply: FastifyReply, work: () => Promise<unknown>) => {
       reply.header("Cache-Control", "no-store");
@@ -255,6 +274,32 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
         reply.code(400).send({ error: { code: "VALIDATION_ERROR", message: "Invalid shop settings", details: {}, requestId: request.id } });
       app.get("/api/v1/admin/shop-settings", { preHandler: [requireSession, requireOwner] }, () => shopSettings.get());
       app.get("/api/v1/admin/shop-settings/model-partners", { preHandler: [requireSession, requireOwner] }, () => shopSettings.modelPartners());
+      if (partnerAdmission) {
+        const path = "/api/v1/admin/partner-admission";
+        const read = [requireSession, requireOwner], write = [...read, requireCsrf];
+        app.get(path, { preHandler: read }, () => partnerAdmission.admin());
+        app.put(path, { preHandler: write }, (request, reply) => {
+          const input = partnerAdmissionSettingsSchema.safeParse(request.body);
+          if (!input.success) return invalidAdmission(request, reply);
+          return admissionResponse(request, reply, () => partnerAdmission.save(request.auth!.user.id, input.data));
+        });
+        app.post(`${path}/applications/:id`, { preHandler: write }, (request, reply) => {
+          const id = (request.params as { id: string }).id;
+          const input = partnerApplicationDecisionSchema.safeParse(request.body);
+          if (!validUuid(id) || !input.success) return invalidAdmission(request, reply);
+          return admissionResponse(request, reply, () => partnerAdmission.decide(request.auth!.user.id, id, input.data.decision));
+        });
+        app.post(`${path}/invites`, { preHandler: write }, (request, reply) => {
+          const input = partnerInviteInputSchema.safeParse(request.body);
+          if (!input.success) return invalidAdmission(request, reply);
+          return admissionResponse(request, reply, () => partnerAdmission.invite(request.auth!.user.id, input.data.telegramUserId));
+        });
+        app.post(`${path}/invites/:id/revoke`, { preHandler: write }, (request, reply) => {
+          const id = (request.params as { id: string }).id;
+          if (!validUuid(id)) return invalidAdmission(request, reply);
+          return admissionResponse(request, reply, () => partnerAdmission.revoke(id));
+        });
+      }
       app.put("/api/v1/admin/shop-settings", { preHandler: [requireSession, requireOwner, requireCsrf] }, async (request, reply) => {
         const input = shopSettingsInputSchema.safeParse(request.body);
         if (!input.success) return invalidSettings(request, reply);
@@ -382,6 +427,7 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
       });
     }
     if (auth.botToken) app.post("/api/v1/auth/telegram", { bodyLimit: 17_000 }, async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
       const body = request.body;
       if (!body || typeof body !== "object" || Array.isArray(body) ||
         typeof (body as { initData?: unknown }).initData !== "string") {
@@ -396,6 +442,7 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
         reply.header("Set-Cookie", serializeSessionCookie(current.token, current.session.expiresAt,
           new URL(auth.appBaseUrl).protocol === "https:"));
         const state = await partnerState(current.user.id);
+        const invitation = partnerAdmission && partnerInviteLaunchSchema.safeParse(identity.startParam);
         return {
           user: { id: current.user.id, telegramUserId: current.user.telegramUserId,
             firstName: current.user.firstName, lastName: current.user.lastName,
@@ -404,10 +451,11 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
           nativeCommerce,
           supportContact,
           ...await shopAccess(current, state),
+          ...await admissionSession(state),
           ...(partnerRules && isOwner(current) ? { canConfigurePartnerRules: true } : {}),
           partnerTermsReacceptRequired: state.partnerTermsReacceptRequired,
           csrfToken: deriveCsrfToken(auth.csrfSecret, current.session.id),
-          launchTarget: current.launchTarget ?? (identity.startParam?.startsWith("r_") && !referralEnabled
+          launchTarget: invitation && invitation.success ? `/partner/onboarding#${invitation.data}` : current.launchTarget ?? (identity.startParam?.startsWith("r_") && !referralEnabled
             ? "/shop?referral=unavailable" : state.partner ? "/partner" : "/shop")
         };
       } catch (error) {
@@ -438,6 +486,7 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
         nativeCommerce,
         supportContact,
         ...await shopAccess(current, state),
+        ...await admissionSession(state),
         ...(partnerRules && isOwner(current) ? { canConfigurePartnerRules: true } : {}),
         isAdmin: isAdmin(current, auth.adminIds()),
         partnerTermsReacceptRequired: state.partnerTermsReacceptRequired,
@@ -575,6 +624,7 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
         try {
           const config = await payoutConfiguration();
           return adminPartnerDetailSchema.parse({ ...await adminPartners.detail(id, query.data),
+            ...(partnerAdmission ? { guideAcceptances: await partnerAdmission.partnerHistory(id) } : {}),
             payoutConfigurationResolved: config?.payoutConfigurationResolved ?? false,
             minimumPayoutMinor: config?.minimumPayoutMinor ?? 0 });
         }
@@ -593,7 +643,25 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
     }
 
     if (partner) {
+      if (partnerAdmission) {
+        const write = [requireSession, requireCsrf];
+        app.post("/api/v1/partner/onboarding/preview", { preHandler: write }, (request, reply) => {
+          const input = partnerAdmissionPreviewSchema.safeParse(request.body);
+          if (!input.success) return invalidAdmission(request, reply);
+          return admissionResponse(request, reply, async () => {
+            const user = request.auth!.user;
+            const state = await partnerState(user.id);
+            return partnerAdmission.page(user.id, state.partner?.id, input.data.inviteToken);
+          });
+        });
+        app.post("/api/v1/partner/onboarding/applications", { preHandler: write }, (request, reply) => {
+          const input = partnerApplicationSchema.safeParse(request.body);
+          if (!input.success) return invalidAdmission(request, reply);
+          return admissionResponse(request, reply, () => partnerAdmission.apply(request.auth!.user.id, input.data.message));
+        });
+      }
       app.post("/api/v1/partner/onboarding", { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
+        reply.header("Cache-Control", "no-store");
         if (!await partnerProgramEnabled()) return reply.code(403).send({
           error: { code: "PARTNER_PROGRAM_DISABLED", message: "Partner program disabled", details: {}, requestId: request.id }
         });
@@ -601,14 +669,19 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
         if (!parsed.success) {
           return reply.code(400).send({ error: { code: "VALIDATION_ERROR", message: "Invalid onboarding request", details: {}, requestId: request.id } });
         }
-        const result = await partner.onboard(request.auth!.user.id, parsed.data.documentId, parsed.data.documentVersion);
-        if (result.kind === "closed") return reply.code(403).send({
-          error: { code: "PARTNER_ACCESS_CLOSED", message: "Свяжитесь с владельцем, чтобы получить доступ продавца.", details: {}, requestId: request.id },
-        });
+        const { documentId, documentVersion, guideVersion, inviteToken } = parsed.data;
+        const onboardingArgs = [request.auth!.user.id, documentId, documentVersion] as const;
+        const result = partnerAdmission ? await partner.onboard(...onboardingArgs, guideVersion, inviteToken)
+          : await partner.onboard(...onboardingArgs);
         if (result.kind === "stale") {
           return reply.code(409).send({ error: { code: "TERMS_VERSION_CHANGED", message: "Partner Terms version changed", details: { currentDocument: result.currentDocument }, requestId: request.id } });
         }
-        return { partner: result.partner };
+        if (result.kind === "ok") return { partner: result.partner };
+        const code = { closed: "PARTNER_ACCESS_CLOSED", applicationRequired: "APPLICATION_APPROVAL_REQUIRED",
+          inviteRequired: "PARTNER_INVITE_REQUIRED", guideChanged: "PARTNER_GUIDE_CHANGED", blocked: "PARTNER_BLOCKED" }[result.kind];
+        return reply.code(result.kind === "guideChanged" ? 409 : 403).send({
+          error: { code, message: code, details: {}, requestId: request.id },
+        });
       });
     }
 
@@ -902,11 +975,14 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
       const requireAdmin = createRequireAdmin(auth.adminIds);
       const requireCatalogAccess = async (request: FastifyRequest, reply: FastifyReply) => {
         const shop = await shopSettings?.presentation();
-        if (!shop?.storeModel) return;
         const current = request.auth!;
-        const state = await partnerState(current.user.id);
         const partnerView = (request.query as { view?: unknown }).view === "partner";
-        const allowed = partnerView ? shop.partnersEnabled && !!state.partner
+        if (!shop?.storeModel && (!partnerView || !partnerAdmission)) return;
+        const state = await partnerState(current.user.id);
+        if (partnerView && state.partnerGuideReacceptRequired) return reply.code(403).send({
+          error: { code: "TERMS_REACCEPT_REQUIRED", message: "Подтвердите актуальную памятку.", details: {}, requestId: request.id },
+        });
+        const allowed = partnerView ? shop?.partnersEnabled !== false && !!state.partner
           : await canBrowse(shop, current.user.id, !!state.partner || isAdmin(current, auth.adminIds()));
         if (!allowed) return reply.code(403).send({ error: { code: "CATALOG_ACCESS_CLOSED",
           message: "Каталог закрыт. Откройте действующую ссылку на покупку или свяжитесь с продавцом.", details: {}, requestId: request.id } });
@@ -1173,7 +1249,8 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
           const id = (request.params as { id?: string }).id;
           if (!validUuid(id)) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "Asset not found", details: {}, requestId: request.id } });
           try {
-            const partnerAccess = await partnerProgramEnabled() && (await partnerState(request.auth!.user.id)).partner !== null;
+            const state = await partnerState(request.auth!.user.id);
+            const partnerAccess = await partnerProgramEnabled() && state.partner !== null && !state.partnerGuideReacceptRequired;
             const media = await assetService.media(id, partnerAccess, isAdmin(request.auth!, auth.adminIds()));
             return reply.header("Content-Type", media.mimeType)
               .header("Content-Length", media.sizeBytes)

@@ -4,6 +4,8 @@ import type { LegalDocuments } from "../legal/legal.js";
 import { partnerProgramMutationAllowed, partnerTermsCurrent, type PartnerStatus } from "../partner/partner.js";
 import type { CurrentUser } from "../auth/session.js";
 import type { TelegramIdentity } from "../auth/telegram.js";
+import type { PartnerAdmissionService } from "../partner/admission.js";
+import { lockShopSettings } from "../shop/settings.js";
 
 interface PartnerRow { id: string; status: PartnerStatus; user_id: string }
 interface LinkRow { id: string; token: string; partner_id: string; product_id: string | null; status: "ACTIVE" | "DISABLED" }
@@ -20,7 +22,8 @@ function isUniqueConflict(error: unknown): boolean {
 }
 
 export class ReferralService {
-  constructor(private readonly pool: Pool, private readonly legal: LegalDocuments, private readonly botUsername: string) {}
+  constructor(private readonly pool: Pool, private readonly legal: LegalDocuments, private readonly botUsername: string,
+    private readonly admission?: PartnerAdmissionService) {}
 
   private view(row: LinkRow): ReferralLinkView {
     return { id: row.id, productId: row.product_id, status: row.status,
@@ -71,6 +74,7 @@ export class ReferralService {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      if (this.admission) await lockShopSettings(client);
       const selected = await client.query<PartnerRow>(`
       SELECT p.id, p.status, p.user_id FROM partners p
         WHERE p.user_id = $1 FOR UPDATE OF p
@@ -78,6 +82,7 @@ export class ReferralService {
       const partner = selected.rows[0];
       if (!partner) throw new ReferralError("PARTNER_REQUIRED");
       await this.requireEligible(client, partner);
+      if (await this.admission?.requiresAcceptance(partner.id, client)) throw new ReferralError("TERMS_REACCEPT_REQUIRED");
       const findActive = () => client.query<LinkRow>(`
         SELECT id, token, partner_id, product_id, status FROM referral_links
         WHERE partner_id = $1 AND product_id IS NOT DISTINCT FROM $2::uuid AND status = 'ACTIVE'

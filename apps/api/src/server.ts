@@ -10,6 +10,7 @@ import { CatalogService } from "./catalog/catalog.js";
 import { AssetService, S3ObjectStorage } from "./catalog/assets.js";
 import { LegalDocuments } from "./legal/legal.js";
 import { PartnerService } from "./partner/partner.js";
+import { PartnerAdmissionService } from "./partner/admission.js";
 import { AdminPartnerService } from "./partner/admin.js";
 import { ReferralService } from "./referral/referral.js";
 import { TelegramInbox } from "./telegram/inbox.js";
@@ -40,7 +41,9 @@ const pool = createDatabasePool(runtimeConfig.DATABASE_URL);
 const adminTelegramIds = new Set(runtimeConfig.ADMIN_TELEGRAM_IDS);
 const ownerTelegramId = runtimeConfig.SHOP_OWNER_TELEGRAM_ID ?? (adminTelegramIds.size === 1 ? runtimeConfig.ADMIN_TELEGRAM_IDS[0] : undefined);
 const legalDocuments = new LegalDocuments(pool, currentLegalDocuments(runtimeConfig));
-const partnerService = new PartnerService(pool, legalDocuments, true);
+const partnerRules = new PartnerRulesService(pool, runtimeConfig.PLATFORM_CURRENCY, runtimeConfig.ORDER_HOLD_DAYS, runtimeConfig.MIN_PAYOUT_MINOR);
+const partnerAdmission = new PartnerAdmissionService(pool, partnerRules, runtimeConfig.TELEGRAM_BOT_USERNAME);
+const partnerService = new PartnerService(pool, legalDocuments, true, partnerAdmission);
 const catalogService = new CatalogService(pool, runtimeConfig.PLATFORM_CURRENCY, undefined, runtimeConfig.INVENTORY_MAX_AGE_SECONDS, undefined, true, true, true);
 const inventoryService = new InventoryService(pool, undefined, runtimeConfig.INVENTORY_MAX_AGE_SECONDS);
 const inventoryOrchestrator = createConfiguredInventoryOrchestrator(pool, runtimeConfig);
@@ -59,7 +62,8 @@ const checkReadiness = async () => {
 };
 const app = createApp({
   shopSettings: new ShopSettingsService(pool, runtimeConfig.PLATFORM_CURRENCY, runtimeConfig.BUSINESS_TIMEZONE),
-  partnerRules: new PartnerRulesService(pool, runtimeConfig.PLATFORM_CURRENCY, runtimeConfig.ORDER_HOLD_DAYS, runtimeConfig.MIN_PAYOUT_MINOR),
+  partnerRules,
+  partnerAdmission,
   fulfillmentRoles: new FulfillmentRolesService(pool),
   partnerFulfillment: new PartnerFulfillmentService(pool, runtimeConfig.ORDER_OVERDUE_SECONDS),
   partnerSettlement: new PartnerSettlementService(pool),
@@ -81,7 +85,7 @@ const app = createApp({
   legal: legalDocuments,
   partner: partnerService,
   adminPartners: new AdminPartnerService(pool, legalDocuments),
-  referral: new ReferralService(pool, legalDocuments, runtimeConfig.TELEGRAM_BOT_USERNAME),
+  referral: new ReferralService(pool, legalDocuments, runtimeConfig.TELEGRAM_BOT_USERNAME, partnerAdmission),
   catalog: { service: catalogService },
   cart: new CartService(pool, runtimeConfig.PLATFORM_CURRENCY, runtimeConfig.INVENTORY_MAX_AGE_SECONDS, true),
   orders: new AdminOrderService(pool, runtimeConfig.ORDER_HOLD_DAYS, runtimeConfig.ORDER_OVERDUE_SECONDS,
@@ -92,7 +96,7 @@ const app = createApp({
   earnings: new PartnerEarningsService(pool),
   payouts: new PayoutService(pool, runtimeConfig.PLATFORM_CURRENCY, currentLegalDocuments(runtimeConfig).PARTNER_TERMS!, runtimeConfig.MIN_PAYOUT_MINOR, true),
   buyerCheckout: new CheckoutService(pool, runtimeConfig.PLATFORM_CURRENCY, currentLegalDocuments(runtimeConfig), undefined, true),
-  partnerCheckout: new DropshipCheckoutService(pool, runtimeConfig.PLATFORM_CURRENCY, currentLegalDocuments(runtimeConfig), true),
+  partnerCheckout: new DropshipCheckoutService(pool, runtimeConfig.PLATFORM_CURRENCY, currentLegalDocuments(runtimeConfig), true, partnerAdmission),
   inventory: { service: inventoryService, ...(inventoryOrchestrator ? { orchestrator: inventoryOrchestrator } : {}) },
   assets: { service: assetService },
   webhook: { secret: runtimeConfig.TELEGRAM_WEBHOOK_SECRET, inbox: new TelegramInbox(pool) }

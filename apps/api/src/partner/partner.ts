@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import type { LegalDocuments } from "../legal/legal.js";
 import { lockShopSettings, shopCheckoutProfile } from "../shop/settings.js";
+import type { PartnerAdmissionService } from "./admission.js";
 
 export type PartnerStatus = "ACTIVE" | "BLOCKED";
 
@@ -13,11 +14,12 @@ export interface PartnerSummary {
 export interface PartnerState {
   partner: PartnerSummary | null;
   partnerTermsReacceptRequired: boolean;
+  partnerGuideReacceptRequired?: boolean;
 }
 
 export type OnboardResult =
   | { kind: "ok"; partner: PartnerSummary }
-  | { kind: "closed" }
+  | { kind: "closed" | "applicationRequired" | "inviteRequired" | "guideChanged" | "blocked" }
   | { kind: "stale"; currentDocument: { id: string; version: string } };
 
 export function partnerTermsCurrent(requiresReacceptance: boolean, currentAccepted: boolean): boolean {
@@ -41,7 +43,8 @@ export class PartnerService {
   constructor(
     private readonly pool: Pool,
     private readonly legal: LegalDocuments,
-    private readonly configurableShop = false
+    private readonly configurableShop = false,
+    private readonly admission?: PartnerAdmissionService,
   ) {}
 
   async loadState(userId: string): Promise<PartnerState> {
@@ -51,10 +54,11 @@ export class PartnerService {
     const current = await this.legal.getCurrent("PARTNER_TERMS");
     const accepted = current ? await this.hasAccepted(partner.id, current.id) : false;
     const reacceptRequired = current ? !partnerTermsCurrent(current.requiresReacceptance, accepted) : false;
-    return { partner: { id: partner.id, status: partner.status }, partnerTermsReacceptRequired: reacceptRequired };
+    return { partner: { id: partner.id, status: partner.status }, partnerTermsReacceptRequired: reacceptRequired,
+      ...(this.admission ? { partnerGuideReacceptRequired: await this.admission.requiresAcceptance(partner.id) } : {}) };
   }
 
-  async onboard(userId: string, documentId: string, documentVersion: string): Promise<OnboardResult> {
+  async onboard(userId: string, documentId: string, documentVersion: string, guideVersion?: string, inviteToken?: string): Promise<OnboardResult> {
     const current = await this.legal.getCurrent("PARTNER_TERMS");
     if (!current) throw new Error("No current PARTNER_TERMS document is configured");
     if (documentId !== current.id || documentVersion !== current.version) {
@@ -63,8 +67,22 @@ export class PartnerService {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      if (this.configurableShop) {
-        await lockShopSettings(client);
+      if (this.configurableShop || this.admission) await lockShopSettings(client);
+      let access: Awaited<ReturnType<PartnerAdmissionService["authorize"]>> | undefined;
+      if (this.admission) {
+        await this.admission.lockApplicant(client, userId);
+        const existing = (await client.query<PartnerRow>("SELECT id,status FROM partners WHERE user_id=$1 FOR UPDATE", [userId])).rows[0];
+        const user = (await client.query<{ is_blocked: boolean }>("SELECT is_blocked FROM users WHERE id=$1 FOR SHARE", [userId])).rows[0];
+        if (!user || user.is_blocked || existing?.status === "BLOCKED") {
+          await client.query("ROLLBACK");
+          return { kind: "blocked" };
+        }
+        access = await this.admission.authorize(client, userId, !!existing, guideVersion, inviteToken);
+        if (access.kind !== "allowed") {
+          await client.query("ROLLBACK");
+          return { kind: access.kind };
+        }
+      } else if (this.configurableShop) {
         const profile = await shopCheckoutProfile(client);
         if (profile?.partners_enabled === false || (profile?.store_model?.audience === "PARTNERS"
           && !(await client.query("SELECT 1 FROM partners WHERE user_id=$1", [userId])).rowCount)) {
@@ -89,6 +107,7 @@ export class PartnerService {
         "INSERT INTO partner_terms_acceptances (partner_id, legal_document_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
         [partner.id, current.id]
       );
+      if (access?.kind === "allowed") await this.admission!.recordAcceptance(client, partner.id, access.guide, access.inviteId);
       if (inserted.rows[0]) {
         await client.query(
           `INSERT INTO events (id, type, aggregate_type, aggregate_id, dedupe_key, payload, created_at)

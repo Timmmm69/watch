@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import type { AdminPartnerDetail, AdminPartnerList } from "../../../../packages/contracts/src/admin-partners";
+import { PartnerGuideHistory } from "./partner-guide";
 
 const partnerLabels: Record<string, string> = { ACTIVE: "Активен", BLOCKED: "Заблокирован" };
 const referralLinkLabels: Record<string, string> = { ACTIVE: "Активна", DISABLED: "Отключена" };
@@ -94,6 +95,7 @@ export function AdminPartnersScreen({ csrfToken, partnerId }: { csrfToken: strin
         <p>Заказы: {detail.attributedOrders} · Завершённые: {detail.completedOrders}</p>
         <button className={control} disabled={pending || !!action} onClick={() => confirm(`/api/v1/admin/partners/${detail.id}/${detail.status === "ACTIVE" ? "block" : "unblock"}`,detail.status === "ACTIVE" ? "Заблокировать партнёра" : "Разблокировать партнёра")}>{detail.status === "ACTIVE" ? "Заблокировать" : "Разблокировать"}</button>
       </section>
+      {detail.guideAcceptances && <PartnerGuideHistory history={detail.guideAcceptances} />}
       <section className="space-y-3"><h2 className="text-xl">Реферальные ссылки</h2><p>Активные: {detail.activeReferralLinks} · Всего: {detail.referralLinks.total}</p>
         {!detail.referralLinks.items.length && <p>Реферальных ссылок пока нет.</p>}<ul className="space-y-3">{detail.referralLinks.items.map(l => <li key={l.id} className="rounded border border-slate-700 p-3">
           <p>{l.id} · {referralLinkLabels[l.status] ?? "Статус уточняется"} · {l.productId ? `Товар: ${l.productId}` : "Ссылка на магазин"}</p><p>Создана: {date(l.createdAt)}</p>
