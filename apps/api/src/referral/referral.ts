@@ -37,12 +37,26 @@ export class ReferralService {
     return row ? { id: row.id, partnerId: row.partner_id, referralLinkId: row.referral_link_id } : null;
   }
 
-  private async termsCurrent(client: PoolClient, partnerId: string): Promise<boolean> {
+  private async termsCurrent(client: Pick<Pool, "query">, partnerId: string): Promise<boolean> {
     const current = await this.legal.getCurrent("PARTNER_TERMS");
     if (!current) return false;
     const acceptance = await client.query(
       "SELECT 1 FROM partner_terms_acceptances WHERE partner_id = $1 AND legal_document_id = $2", [partnerId, current.id]);
     return partnerTermsCurrent(current.requiresReacceptance, acceptance.rowCount !== 0);
+  }
+
+  async hasPurchaseLink(userId: string): Promise<boolean> {
+    const { rows } = await this.pool.query<{ partner_id: string }>(`
+      SELECT DISTINCT t.partner_id FROM carts c JOIN attribution_touches t
+        ON t.id IN (c.attribution_touch_id,c.pending_attribution_touch_id) AND t.buyer_user_id=c.buyer_user_id
+      JOIN referral_links l ON l.id=t.referral_link_id
+      JOIN partners p ON p.id=t.partner_id JOIN users u ON u.id=p.user_id
+      LEFT JOIN products item ON item.id=l.product_id
+      WHERE c.buyer_user_id=$1 AND t.expires_at>now() AND l.status='ACTIVE'
+        AND p.status='ACTIVE' AND NOT u.is_blocked AND p.user_id<>$1
+        AND (l.product_id IS NULL OR item.status='ACTIVE')`, [userId]);
+    for (const row of rows) if (await this.termsCurrent(this.pool, row.partner_id)) return true;
+    return false;
   }
 
   private async requireEligible(client: PoolClient, partner: PartnerRow): Promise<void> {

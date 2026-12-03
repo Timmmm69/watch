@@ -106,7 +106,7 @@ export class PartnerRulesService {
 
 type OfferItem = {
   variantId: string; productId: string; priceMinor: number; quantity: number; legacyCommissionMinor: number;
-  acceptedOffer: string | null; roleVersion?: number | undefined;
+  acceptedOffer: string | null; roleVersion?: number | undefined; useSettlement?: boolean;
 };
 
 function digest(value: unknown): string {
@@ -116,9 +116,9 @@ function digest(value: unknown): string {
 export async function cartOffer(db: PoolClient, currency: string, touchId: string | null, items: OfferItem[]) {
   const rules = touchId ? await currentPartnerRules(db, items.map(item => item.productId)) : undefined;
   const lines = items.map(item => {
-    const snapshot = rules?.snapshot(item.productId, item.priceMinor) ?? null;
+    const snapshot = item.useSettlement ? null : rules?.snapshot(item.productId, item.priceMinor) ?? null;
     const rule = snapshot?.rule;
-    const unitRewardMinor = touchId
+    const unitRewardMinor = touchId && !item.useSettlement
       ? rule ? referralRewardUnit(rule, item.priceMinor) : item.legacyCommissionMinor
       : 0;
     const token = digest([currency, touchId, item.variantId, item.priceMinor, rule?.kind, unitRewardMinor,

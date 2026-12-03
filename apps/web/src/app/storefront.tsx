@@ -6,6 +6,7 @@ import { ShopContact } from "./shop-contact";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { partnerReacceptUrl } from "./partner-client";
+import { salesChannels } from "@watch/contracts";
 
 type Availability = "IN_STOCK" | "OUT_OF_STOCK" | "STALE" | "UNKNOWN";
 type PartnerViewReason = "PARTNER_BLOCKED" | "TERMS_REACCEPT_REQUIRED" | null;
@@ -33,6 +34,7 @@ export function Storefront({ name, csrfToken, partner, partnerTermsReacceptRequi
   nativeCommerce?: boolean; supportContact?: string;
   shop?: import("@watch/contracts").ShopPresentation | undefined;
 }) {
+  const channels = salesChannels(shop?.storeModel, shop?.partnersEnabled);
   const router = useRouter();
   const searchParams = useSearchParams();
   const partnerMode = Boolean(partner && searchParams.get("mode") === "partner");
@@ -147,15 +149,16 @@ export function Storefront({ name, csrfToken, partner, partnerTermsReacceptRequi
     <nav className="mb-5 flex flex-wrap gap-4">
       {!partnerMode && <Link className="min-h-11 underline" href="/orders">Мои заказы</Link>}
       {partner ? <Link className="min-h-11 underline" href="/partner">Партнёрский кабинет</Link>
-        : <Link className="min-h-11 underline" href="/partner/onboarding">Продавать с нами</Link>}
+        : shop?.storeModel?.audience === "PARTNERS" || shop?.storeModel?.audience === "BUYERS" ? null
+          : <Link className="min-h-11 underline" href="/partner/onboarding">Продавать с нами</Link>}
       {partnerTermsReacceptRequired && <Link className="min-h-11 underline" href="/partner/onboarding">Принять новые условия</Link>}
     </nav>
     {!partnerMode && !detail && <CartIndicator csrfToken={csrfToken} />}
-    {partner && <Link className="min-h-11 underline" href={partnerMode ? "/shop" : "/shop?mode=partner"}>{partnerMode ? "Покупать для себя" : "Рабочий режим продавца"}</Link>}
+    {partner && (!partnerMode || channels.DIRECT) && <Link className="min-h-11 underline" href={partnerMode ? "/shop" : "/shop?mode=partner"}>{partnerMode ? "Покупать для себя" : "Рабочий режим продавца"}</Link>}
     {!partnerMode && !detail && <p className="mb-5 text-ink-secondary">{shop ? "Выберите товар и оформите покупку в корзине. Вопросы по заказу можно задать магазину." : "Выберите часы и оформите покупку в корзине. Вопросы по товару и доставке можно задать магазину."}</p>}
-    {!partnerMode && new URLSearchParams(typeof window === "undefined" ? "" : window.location.search).get("referral") === "unavailable" && <p role="status" className="mb-5 text-warning">Ссылка недоступна. Можно купить напрямую.</p>}
+    {!partnerMode && new URLSearchParams(typeof window === "undefined" ? "" : window.location.search).get("referral") === "unavailable" && <p role="status" className="mb-5 text-warning">Ссылка недоступна. {channels.DIRECT ? "Можно купить напрямую." : "Запросите новую ссылку у продавца."}</p>}
     {partner?.status === "BLOCKED" && <p role="status" className="mb-5 text-warning">Новые заказы и заявки на выплату недоступны. Каталог и история доступны для просмотра.</p>}
-    {partnerMode && partner && !detail && <section className="app-panel mb-6" aria-label="Партнёрская ссылка">
+    {channels.REFERRAL && partnerMode && partner && !detail && <section className="app-panel mb-6" aria-label="Партнёрская ссылка">
       <h2 className="text-lg font-bold">Ваша ссылка на магазин</h2>
       {partner.status === "ACTIVE" && !partnerTermsReacceptRequired
         ? <button type="button" disabled={linkLoading} className="app-button app-button-primary mt-3 min-h-11 px-4 disabled:opacity-50"
@@ -182,18 +185,18 @@ export function Storefront({ name, csrfToken, partner, partnerTermsReacceptRequi
           : asset.text ? <p key={asset.id} className="rounded-xl bg-surface p-4">{asset.text}</p> : null)}</div>
       {partnerMode && detail.partnerView && <div className="app-panel mt-6">
         <h3 className="mb-3 text-lg font-bold">Материалы и условия для продажи</h3>
-        {detail.partnerView.referralEligible
+        {channels.REFERRAL && (detail.partnerView.referralEligible
           ? <button type="button" disabled={linkLoading} className="app-button app-button-primary mb-3 min-h-11 px-4 disabled:opacity-50"
               onClick={() => void copyReferral(detail.id)}>Скопировать ссылку на товар</button>
-          : <p className="mb-3 text-warning">{reasonLabel(detail.partnerView.readOnlyReason) ?? "Реферальная ссылка недоступна"}</p>}
+          : <p className="mb-3 text-warning">{reasonLabel(detail.partnerView.readOnlyReason) ?? "Реферальная ссылка недоступна"}</p>)}
         {link && <p className="mb-3 break-all text-sm text-success">Ссылка скопирована: {link}</p>}
         {linkError && <p role="alert" className="mb-3 text-danger">{linkError}</p>}
-        <table className="w-full text-left text-sm"><thead><tr className="text-muted"><th className="pb-2">Артикул</th><th className="pb-2">Комиссия по ссылке</th></tr></thead><tbody>
+        {channels.REFERRAL && <table className="w-full text-left text-sm"><thead><tr className="text-muted"><th className="pb-2">Артикул</th><th className="pb-2">Комиссия по ссылке</th></tr></thead><tbody>
           {detail.partnerView.variants.map((variant) => <tr key={variant.id} className="border-t border-hairline">
             <td className="py-2">{detail.variants.find((v) => v.id === variant.id)?.sku ?? variant.id}</td>
             <td className="py-2 text-success">{price(variant.commissionUnitMinor, detail.currency)}</td>
           </tr>)}
-        </tbody></table>
+        </tbody></table>}
         {detail.partnerView.assets.length > 0 && <div className="mt-4 grid gap-4 sm:grid-cols-2">{detail.partnerView.assets.map((asset) => asset.type === "IMAGE" && asset.mediaUrl
           ? <img key={asset.id} src={asset.mediaUrl} alt="Партнёрский материал" className="w-full rounded-xl bg-canvas object-contain" />
           : asset.type === "VIDEO" && asset.mediaUrl ? <video key={asset.id} src={asset.mediaUrl} controls className="w-full rounded-xl bg-canvas" />
@@ -212,10 +215,10 @@ export function Storefront({ name, csrfToken, partner, partnerTermsReacceptRequi
       </section> : <section className="mt-5 space-y-3" aria-label="Выбор варианта часов">{detail.variants.map((variant) => <div key={variant.id} className="app-panel">
         <p>{variant.sku} · Розничная цена: {price(variant.priceMinor, detail.currency)}</p>
         <p>Цена магазина для вас: {price(variant.dropshipPriceMinor ?? null, detail.currency)} · Доступно: {variant.sellable ?? 0}</p>
-        {detail.partnerView?.variants.find((item) => item.id === variant.id) && <p className="text-success">Комиссия за самостоятельную покупку по вашей ссылке: {price(detail.partnerView.variants.find((item) => item.id === variant.id)!.commissionUnitMinor, detail.currency)}</p>}
-        {variant.dropshipPriceMinor != null && variant.availability === "IN_STOCK" && partner?.status === "ACTIVE" && !partnerTermsReacceptRequired && !detail.partnerView?.readOnlyReason
+        {channels.REFERRAL && detail.partnerView?.variants.find((item) => item.id === variant.id) && <p className="text-success">Комиссия за самостоятельную покупку по вашей ссылке: {price(detail.partnerView.variants.find((item) => item.id === variant.id)!.commissionUnitMinor, detail.currency)}</p>}
+        {channels.PARTNER && (variant.dropshipPriceMinor != null && variant.availability === "IN_STOCK" && partner?.status === "ACTIVE" && !partnerTermsReacceptRequired && !detail.partnerView?.readOnlyReason
           ? <Link className="inline-flex min-h-11 items-center underline" href={`/checkout?mode=partner&product=${encodeURIComponent(detail.slug)}&variant=${variant.id}`}>Оформить заказ клиенту</Link>
-          : <p>{detail.partnerView?.readOnlyReason === "PARTNER_BLOCKED" ? "Новые заказы недоступны. Обратитесь в поддержку." : partnerTermsReacceptRequired || detail.partnerView?.readOnlyReason === "TERMS_REACCEPT_REQUIRED" ? "Примите текущие условия в кабинете." : "Оформление недоступно."}</p>}
+          : <p>{detail.partnerView?.readOnlyReason === "PARTNER_BLOCKED" ? "Новые заказы недоступны. Обратитесь в поддержку." : partnerTermsReacceptRequired || detail.partnerView?.readOnlyReason === "TERMS_REACCEPT_REQUIRED" ? "Примите текущие условия в кабинете." : "Оформление недоступно."}</p>)}
       </div>)}</section>}
     </section> : <>
       <h2 className="mb-4 text-2xl font-bold tracking-tight">{shop?.catalogLabel ?? "Каталог часов"}</h2>
@@ -265,7 +268,7 @@ export function Storefront({ name, csrfToken, partner, partnerTermsReacceptRequi
             {product.brand && <p className="mt-1 text-sm text-muted">{product.brand}</p>}
             <p className="shop-product-price mt-4">{partnerMode ? "Розничная цена — от " : "От "}{price(product.priceFromMinor, product.currency)}</p>
             <p className="mt-2 text-sm text-muted">{labels[product.availability]}</p>
-            {partnerMode && product.partnerView && <div className="mt-3 border-t border-hairline pt-2 text-sm">
+            {channels.REFERRAL && partnerMode && product.partnerView && <div className="mt-3 border-t border-hairline pt-2 text-sm">
               <p className="text-success">Комиссия: {price(product.partnerView.commissionFromMinor, product.currency)} – {price(product.partnerView.commissionToMinor, product.currency)}</p>
               {product.partnerView.referralEligible
                 ? <p className="text-link">Реферальная ссылка: доступна</p>

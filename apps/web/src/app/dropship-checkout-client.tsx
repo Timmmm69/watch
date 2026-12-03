@@ -9,7 +9,8 @@ import { dropshipCheckoutRequestSchema, MAX_ORDER_TOTAL_MINOR, type DropshipChec
 import { PartnerOnboarding } from "./partner-client";
 
 type Variant = { id: string; sku: string; dropshipPriceMinor: number | null; sellable: number; availability: string };
-type Product = { title: string; slug: string; currency: string; variants: Variant[] };
+type Product = { title: string; slug: string; currency: string; variants: Variant[];
+  partnerOrderScheme?: { roleVersion: number; paymentRecipient: "SHOP" | "PARTNER"; fulfiller: "SHOP" | "PARTNER" } };
 type Document = { id: string; version: string; contentMarkdown: string };
 type Fields = { recipientName: string; phone: string; address: string; comment: string };
 const labels: Record<keyof Fields, string> = { recipientName: "Имя получателя", phone: "Телефон", address: "Адрес доставки", comment: "Комментарий (необязательно)" };
@@ -30,8 +31,10 @@ const messages: Record<string, string> = {
   VALIDATION_ERROR: "Проверьте обязательные поля и денежные суммы."
 };
 class ApiError extends Error {
-  constructor(readonly code: string, readonly details?: { items?: { variantId: string; dropshipPriceMinor: number }[] }) {
-    super(messages[code] ?? "Не удалось выполнить запрос. Повторите попытку.");
+  constructor(readonly code: string, readonly details?: { reason?: string; items?: { variantId: string; dropshipPriceMinor: number }[] }) {
+    super(details?.reason === "OFFER_CHANGED" ? "Условия расчёта изменились. Откройте товар заново и проверьте расчёт."
+      : details?.reason === "PARTNER_UNAVAILABLE" ? "Магазин отключил заказы, которые оформляет продавец."
+      : messages[code] ?? "Не удалось выполнить запрос. Повторите попытку.");
   }
 }
 // Integer conversion avoids accepting exponents, fractions of a kopeck or floating point rounding.
@@ -118,7 +121,7 @@ export function DropshipCheckoutScreen({ csrfToken, partner, termsReacceptRequir
     event.preventDefault();
     if (busy.current || !documents || !variant) return;
     const body = { ...fields, items: [{ variantId, quantity: q, customerUnitPriceMinor: r,
-      expectedDropshipPriceMinor: d }], partnerTermsDocumentId: documents.terms.id,
+      expectedDropshipPriceMinor: d, ...(product?.partnerOrderScheme ? { roleVersion: product.partnerOrderScheme.roleVersion } : {}) }], partnerTermsDocumentId: documents.terms.id,
       privacyDocumentId: documents.privacy.id, privacyAcknowledged: privacyAccepted };
     const parsed = dropshipCheckoutRequestSchema.safeParse(body);
     const nextErrors: Record<string, string> = {};
@@ -202,7 +205,13 @@ export function DropshipCheckoutScreen({ csrfToken, partner, termsReacceptRequir
                 <p>Стоимость часов для покупателя: {total === null ? "—" : money(total, product.currency)}</p>
                 <p>Стоимость по вашей цене: {d == null || !validQuantity ? "—" : money(d * q, product.currency)}</p>
                 <p>Ожидаемый заработок: {markup === null ? "—" : money(markup, product.currency)}</p>
-                <p className="mt-2 text-sm text-ink-secondary">Оплату за заказ получает магазин. Ваш ожидаемый заработок — {markup === null ? "—" : money(markup, product.currency)}. Он станет доступен к выплате после выполнения условий по доставке, оплате и возвратам. Доставка согласуется отдельно.</p>
+                <p className="mt-2 text-sm text-ink-secondary">{product.partnerOrderScheme
+                  ? product.partnerOrderScheme.paymentRecipient === "PARTNER"
+                    ? "Вы принимаете оплату покупателя и перечисляете магазину его долю."
+                    : "Магазин принимает оплату покупателя и перечисляет вам разницу."
+                  : `Оплату за заказ получает магазин. Ваш ожидаемый заработок — ${markup === null ? "—" : money(markup, product.currency)}. Он станет доступен к выплате после выполнения условий по доставке, оплате и возвратам. Доставка согласуется отдельно.`}</p>
+                {product.partnerOrderScheme && <p className="text-sm text-ink-secondary">{product.partnerOrderScheme.fulfiller === "PARTNER"
+                  ? "Вы отправляете товар и принимаете возврат." : "Магазин отправляет товар и принимает возврат."}</p>}
               </section>
               {(Object.keys(labels) as (keyof Fields)[]).map((field) => <div key={field}><label htmlFor={`dropship-${field}`} className="block">{labels[field]}</label>
                 {field === "address" || field === "comment" ? <textarea id={`dropship-${field}`} name={field} className={`${inputClass} min-h-24`} value={fields[field]} maxLength={500}

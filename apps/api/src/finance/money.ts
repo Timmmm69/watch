@@ -74,7 +74,7 @@ export class OrderMoneyService {
         }
         fields = { ...common, kind: d.kind, amount_minor: d.amountMinor, reference: d.reference,
           occurred_at: new Date(d.occurredAt), corrects_entry_id: d.correctsEntryId ?? null, obligation_id: d.obligationId ?? null,
-          ...(roles?.stockOwnerPartnerId ? { cash_holder_partner_id: cashHolderPartnerId } : {}) };
+          ...(roles && (roles.stockOwnerPartnerId || roles.paymentRecipientPartnerId) ? { cash_holder_partner_id: cashHolderPartnerId } : {}) };
         if ((d.kind === "RECEIPT" && (d.amountMinor <= 0 || d.correctsEntryId || d.obligationId))
           || (d.kind === "REFUND" && (d.amountMinor >= 0 || !d.obligationId || d.correctsEntryId))
           || (d.kind === "CORRECTION" && !d.correctsEntryId)) throw new MoneyError("VALIDATION_ERROR");
@@ -99,7 +99,7 @@ export class OrderMoneyService {
           const facts = await orderMoneyCoverage(client, orderId);
           if (Math.abs(facts.cashMinor) > 2_000_000_000) throw new MoneyError("MONEY_LIMIT_EXCEEDED");
           await reconcileOverpayment(client, orderId, actor, now);
-          if (roles?.stockOwnerPartnerId)
+          if (roles && (roles.stockOwnerPartnerId || roles.introducedByPartnerId))
             await reconcilePartnerSettlement(client, orderId, actor, { kind: "MONEY", id: inserted.rows[0]!.id });
         }
         if (mode === "expense") {

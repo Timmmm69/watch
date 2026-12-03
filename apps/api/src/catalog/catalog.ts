@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { lockShopSettings, shopCurrency, shopPartnersEnabled } from "../shop/settings.js";
+import { lockShopSettings, shopChannels, shopCheckoutProfile, shopCurrency } from "../shop/settings.js";
+import { FulfillmentRoleError, inheritProductRoles, modelReferralReward, readProductFulfillmentRoles } from "../shop/fulfillment-roles.js";
 import { currentPartnerRules } from "../shop/partner-rules.js";
 import { referralRewardUnit } from "@watch/contracts";
 import {
@@ -209,6 +210,7 @@ export interface StorefrontVariant {
 }
 
 export interface StorefrontProduct extends StorefrontProductBase {
+  partnerOrderScheme?: { roleVersion: number; paymentRecipient: "SHOP" | "PARTNER"; fulfiller: "SHOP" | "PARTNER" };
   categories: StorefrontCategory[];
   variants: StorefrontVariant[];
   partnerView?: StorefrontProductPartnerView;
@@ -498,7 +500,12 @@ export class CatalogService {
   }
 
   private async verifyActiveProduct(client: PoolClient, productId: string): Promise<void> {
-    const requiresPartnerPrice = !this.configurableShop || await shopPartnersEnabled(client);
+    const profile = this.configurableShop ? await shopCheckoutProfile(client) : undefined;
+    const role = profile?.store_model && (await readProductFulfillmentRoles(client, [productId])).get(productId);
+    const requiresPartnerPrice = !role || !role.model_pricing ? shopChannels(profile).PARTNER : false;
+    if (profile?.partners_enabled && role && role.model_pricing && (await client.query(`SELECT 1 FROM product_variants
+      WHERE product_id=$1 AND status<>'ARCHIVED' AND price_minor<$2`, [productId, role.shop_share_unit_minor])).rowCount)
+      throw new CatalogValidationError("Цена покупателя должна покрывать долю магазина. Измените цену или схему товара.");
     await assertActiveProductInvariant(client, productId, this.assetChecks, requiresPartnerPrice);
   }
   async verifyCurrencyConfigured(): Promise<void> {
@@ -872,6 +879,13 @@ export class CatalogService {
       );
       const product = inserted.rows[0];
       if (!product) throw new Error("Product creation failed");
+      if (this.configurableShop) {
+        try { await inheritProductRoles(client, product.id); }
+        catch (error) {
+          if (!(error instanceof FulfillmentRoleError)) throw error;
+          throw new CatalogValidationError("Партнёр из модели магазина недоступен. Выберите действующего партнёра в настройках.");
+        }
+      }
       for (const categoryId of categoryIds) {
         await client.query(
           "INSERT INTO product_categories (product_id, category_id) VALUES ($1, $2)",
@@ -1225,10 +1239,13 @@ export class CatalogService {
     const commissionsByProduct = new Map<string, number[]>();
     const rules = commissionRows?.rows.length && this.configurableShop && this.nativeCommerce
       ? await currentPartnerRules(this.pool, items.rows.map(row => row.id)) : undefined;
+    const roles = commissionRows?.rows.length && this.configurableShop && (await shopCheckoutProfile(this.pool))?.store_model
+      ? await readProductFulfillmentRoles(this.pool, items.rows.map(row => row.id)) : undefined;
     commissionRows?.rows.forEach((row) => {
       const list = commissionsByProduct.get(row.product_id) ?? [];
       const rule = rules?.productRule(row.product_id);
-      list.push(rule ? referralRewardUnit(rule, row.price_minor) : row.partner_commission_unit_minor);
+      list.push(modelReferralReward(roles?.get(row.product_id), partnerCtx?.partner?.id ?? null, row.price_minor)
+        ?? (rule ? referralRewardUnit(rule, row.price_minor) : row.partner_commission_unit_minor));
       commissionsByProduct.set(row.product_id, list);
     });
     const referralEligible = partnerCtx ? partnerReferralEligible(partnerCtx) : false;
@@ -1301,6 +1318,10 @@ export class CatalogService {
       : statuses.includes("STALE") ? "STALE" : "OUT_OF_STOCK";
     const referralEligible = partnerCtx ? partnerReferralEligible(partnerCtx) : false;
     const readOnlyReason = partnerCtx ? partnerReadOnlyReason(partnerCtx) : null;
+    const role = this.configurableShop && partnerCtx?.partner && (await shopCheckoutProfile(this.pool))?.store_model
+      ? (await readProductFulfillmentRoles(this.pool, [product.id])).get(product.id) : undefined;
+    const canSellStock = !role?.stock_owner_partner_id
+      || (role.model_pricing && role.stock_owner_partner_id === partnerCtx?.partner?.id && role.partner_active);
     const result: StorefrontProduct = {
       id: product.id,
       title: product.title,
@@ -1315,10 +1336,14 @@ export class CatalogService {
       categories: categories.rows.map((row) => ({
         id: row.id, name: row.name, slug: row.slug, sortOrder: row.sort_order
       })),
+      ...(role?.model_pricing && canSellStock ? { partnerOrderScheme: { roleVersion: role.version,
+        paymentRecipient: role.payment_recipient_is_partner ? "PARTNER" : "SHOP",
+        fulfiller: role.fulfiller_is_partner ? "PARTNER" : "SHOP" } } : {}),
       variants: variants.rows.map((row) => ({
         id: row.id, sku: row.sku, attributes: row.attributes,
         priceMinor: row.price_minor, currency: row.currency, availability: row.availability,
-        ...(partnerCtx?.partner ? { dropshipPriceMinor: row.dropship_price_minor, sellable: row.sellable } : {})
+        ...(partnerCtx?.partner ? { dropshipPriceMinor: canSellStock
+          ? role?.model_pricing ? role.shop_share_unit_minor : row.dropship_price_minor : null, sellable: row.sellable } : {})
       }))
     };
     if (partnerCtx?.partner) {
@@ -1329,7 +1354,8 @@ export class CatalogService {
         readOnlyReason,
         variants: variants.rows.map((row) => ({
           id: row.id,
-          commissionUnitMinor: rule ? referralRewardUnit(rule, row.price_minor) : row.partner_commission_unit_minor,
+          commissionUnitMinor: modelReferralReward(role, partnerCtx.partner?.id ?? null, row.price_minor)
+            ?? (rule ? referralRewardUnit(rule, row.price_minor) : row.partner_commission_unit_minor),
           referralEligible,
           readOnlyReason
         })),

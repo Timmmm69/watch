@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import type { ShopPresentation } from "@watch/contracts";
+import { salesChannels, type ShopPresentation } from "@watch/contracts";
 import { randomUUID } from "node:crypto";
 
 interface BotConfig {
@@ -8,6 +8,7 @@ interface BotConfig {
   supportContact: string;
   nativeCommerce?: boolean;
   shop?: ShopPresentation | undefined;
+  ownerTelegramId?: string | undefined;
 }
 
 interface TelegramMessage {
@@ -127,6 +128,31 @@ export async function processTelegramUpdate(pool: Pool, payload: unknown, config
     }
     text = config.shop.shopName + "\n" + config.shop.catalogLabel + "\n\n" + text;
   }
+  const access = config.shop?.storeModel;
+  if (access) {
+    const channels = salesChannels(access, config.shop?.partnersEnabled);
+    const account = !!user?.partner_status;
+    if (!account && access.audience === "PARTNERS" && command !== "/orders") {
+      text = access.closedReferral ? "Каталог закрыт. Для покупки откройте действующую ссылку продавца из Telegram."
+        : "Каталог закрыт. Для заказа свяжитесь с продавцом.";
+      keyboard = [history, ...supportMenu];
+    } else if (account && ["/start", "/help", "/catalog"].includes(command!)) {
+      const usesCatalog = channels.PARTNER || channels.REFERRAL;
+      text = [
+        channels.PARTNER ? "Вы можете оформить заказ клиента в партнёрском каталоге." : "",
+        channels.REFERRAL ? "Вы можете отправить покупателю ссылку из партнёрского кабинета." : "",
+        usesCatalog ? "" : "Откройте историю заказов и начислений в партнёрском кабинете.",
+      ].filter(Boolean).join(" ");
+      keyboard = [[button("Партнёрский кабинет", "/partner")], [button("Заказы", "/partner/orders")],
+        ...(usesCatalog ? [[button("Партнёрский каталог", "/shop?mode=partner")]] : []), ...supportMenu];
+    } else if (!account && !channels.DIRECT && command !== "/orders") {
+      text = "Для заказа откройте действующую ссылку продавца из Telegram.";
+    } else if (account && command === "/orders") {
+      keyboard = [[button("Заказы", "/partner/orders")], ...supportMenu];
+    }
+  }
+  if (String(from.id) === config.ownerTelegramId && ["/start", "/help"].includes(command!))
+    keyboard.unshift([button("Настройки магазина", "/admin/settings")]);
   if (user?.is_blocked) {
     text = "Доступ к приложению ограничен. Обратитесь в поддержку.";
     keyboard = [];

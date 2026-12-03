@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { lockShopSettings, shopCheckoutProfile, shopCurrency, shopPartnersEnabled } from "../shop/settings.js";
+import { lockShopSettings, shopChannels, shopCheckoutProfile, shopCurrency } from "../shop/settings.js";
 import { cartOffer } from "../shop/partner-rules.js";
-import { cartFulfillment, fulfillmentRolesAvailable, partnerRole, readProductFulfillmentRoles,
+import { cartFulfillment, fulfillmentRolesAvailable, modelReferralReward, modelSettlement, readProductFulfillmentRoles,
   type ProductRole } from "../shop/fulfillment-roles.js";
 import { MAX_CART_LINES, cartItemRequestSchema, type CartView } from "@watch/contracts";
 import { computeInventoryAvailability, DEFAULT_INVENTORY_MAX_AGE_SECONDS, type InventorySourceStatus } from "../inventory/availability.js";
@@ -10,7 +10,7 @@ import { computeInventoryAvailability, DEFAULT_INVENTORY_MAX_AGE_SECONDS, type I
 export class CartError extends Error {
   constructor(public readonly code: "NOT_FOUND" | "VALIDATION_ERROR" | "PRODUCT_NOT_ACTIVE" | "VARIANT_NOT_ACTIVE"
     | "CART_LINE_LIMIT_EXCEEDED" | "OUT_OF_STOCK" | "INVENTORY_STALE" | "INVENTORY_UNKNOWN"
-    | "INTERNAL_INVARIANT_VIOLATION" | "CONTEXT_CONFIRMATION_REQUIRED" | "REFERRAL_UNAVAILABLE" | "OFFER_CHANGED") { super(code); }
+    | "INTERNAL_INVARIANT_VIOLATION" | "CONTEXT_CONFIRMATION_REQUIRED" | "REFERRAL_UNAVAILABLE" | "DIRECT_UNAVAILABLE" | "OFFER_CHANGED") { super(code); }
 }
 
 export type CartPurchaseContext = { channel: "DIRECT" | "REFERRAL"; expiresAt: string | null; referralProductId: string | null };
@@ -58,11 +58,12 @@ export class CartService {
 
   private async project(client: PoolClient, id: string, addedVariantId?: string, confirmOffer?: string): Promise<CartView> {
     const profile = this.configurableShop ? await shopCheckoutProfile(client) : undefined;
+    const channels = shopChannels(profile);
     const currency = profile?.currency ?? this.currency;
     const supportsContext = (await client.query<{ exists: boolean }>("SELECT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='carts'::regclass AND attname='purchase_channel' AND NOT attisdropped) AS exists")).rows[0]!.exists;
-    let context: { purchase_channel: "DIRECT" | "REFERRAL"; attribution_touch_id: string | null; attribution_expires_at: Date | null; product_id: string | null; partner_name: string | null; source_active: boolean; pending_id: string | null; pending_expires_at: Date | null; pending_product_id: string | null; pending_partner_name: string | null; pending_source_active: boolean } | undefined;
-    if (supportsContext) context = (await client.query<{ purchase_channel: "DIRECT" | "REFERRAL"; attribution_touch_id: string | null; attribution_expires_at: Date | null; product_id: string | null; partner_name: string | null; source_active: boolean; pending_id: string | null; pending_expires_at: Date | null; pending_product_id: string | null; pending_partner_name: string | null; pending_source_active: boolean }>(`
-      SELECT c.purchase_channel,c.attribution_touch_id,c.attribution_expires_at,l.product_id,pu.first_name AS partner_name,COALESCE(l.status='ACTIVE' AND p.status='ACTIVE' AND NOT pu.is_blocked,false) AS source_active,pt.id AS pending_id,pt.expires_at AS pending_expires_at,pl.product_id AS pending_product_id,ppu.first_name AS pending_partner_name,COALESCE(pl.status='ACTIVE' AND pp.status='ACTIVE' AND NOT ppu.is_blocked,false) AS pending_source_active
+    let context: { purchase_channel: "DIRECT" | "REFERRAL"; attribution_touch_id: string | null; attribution_expires_at: Date | null; product_id: string | null; partner_id: string | null; partner_name: string | null; source_active: boolean; pending_id: string | null; pending_expires_at: Date | null; pending_product_id: string | null; pending_partner_name: string | null; pending_source_active: boolean } | undefined;
+    if (supportsContext) context = (await client.query<{ purchase_channel: "DIRECT" | "REFERRAL"; attribution_touch_id: string | null; attribution_expires_at: Date | null; product_id: string | null; partner_id: string | null; partner_name: string | null; source_active: boolean; pending_id: string | null; pending_expires_at: Date | null; pending_product_id: string | null; pending_partner_name: string | null; pending_source_active: boolean }>(`
+      SELECT c.purchase_channel,c.attribution_touch_id,c.attribution_expires_at,l.product_id,p.id AS partner_id,pu.first_name AS partner_name,COALESCE(l.status='ACTIVE' AND p.status='ACTIVE' AND NOT pu.is_blocked,false) AS source_active,pt.id AS pending_id,pt.expires_at AS pending_expires_at,pl.product_id AS pending_product_id,ppu.first_name AS pending_partner_name,COALESCE(pl.status='ACTIVE' AND pp.status='ACTIVE' AND NOT ppu.is_blocked,false) AS pending_source_active
       FROM carts c LEFT JOIN attribution_touches t ON t.id=c.attribution_touch_id LEFT JOIN referral_links l ON l.id=t.referral_link_id LEFT JOIN partners p ON p.id=t.partner_id LEFT JOIN users pu ON pu.id=p.user_id
       LEFT JOIN attribution_touches pt ON pt.id=c.pending_attribution_touch_id LEFT JOIN referral_links pl ON pl.id=pt.referral_link_id LEFT JOIN partners pp ON pp.id=pt.partner_id LEFT JOIN users ppu ON ppu.id=pp.user_id
       WHERE c.id=$1`, [id])).rows[0];
@@ -93,18 +94,21 @@ export class CartService {
         availability: inventory.availability, issues };
     });
     if (total > BigInt(Number.MAX_SAFE_INTEGER)) throw new CartError("INTERNAL_INVARIANT_VIOLATION");
-    const activeReferral = profile?.partners_enabled !== false && context?.purchase_channel === "REFERRAL"
+    const activeReferral = channels.REFERRAL && context?.purchase_channel === "REFERRAL"
       && context.attribution_expires_at && context.attribution_expires_at > new Date() && context.source_active;
     const active = activeReferral ? context! : undefined;
     const roles = this.configurableShop && rows.length && await fulfillmentRolesAvailable(client)
       ? await readProductFulfillmentRoles(client, rows.map(row => row.product_id)) : new Map<string, ProductRole>();
-    const fulfillment = [...roles.values()].some(partnerRole)
-      ? cartFulfillment(items, roles, profile?.partners_enabled !== false) : undefined;
-    const offer = this.configurableShop && rows.length && (context?.purchase_channel !== "REFERRAL" || active)
+    const referrer = active?.partner_id ?? null;
+    const fulfillment = [...roles.values()].some(role => role.stock_owner_partner_id || modelSettlement(role, referrer))
+      ? cartFulfillment(items, roles, profile?.partners_enabled !== false, referrer) : undefined;
+    const available = context?.purchase_channel === "REFERRAL" ? !!active : channels.DIRECT;
+    const offer = this.configurableShop && rows.length && available
       ? await cartOffer(client, currency, active?.attribution_touch_id ?? null, rows.map(row => ({
         variantId: row.variant_id, productId: row.product_id, priceMinor: row.price_minor, quantity: row.quantity,
         legacyCommissionMinor: row.partner_commission_unit_minor, acceptedOffer: row.accepted_offer ?? null,
-        roleVersion: partnerRole(roles.get(row.product_id)) ? roles.get(row.product_id)?.version : undefined,
+        roleVersion: roles.get(row.product_id)?.version,
+        useSettlement: modelReferralReward(roles.get(row.product_id), referrer, row.price_minor) !== null,
       }))) : undefined;
     if (confirmOffer && offer?.token !== confirmOffer) throw new CartError("OFFER_CHANGED");
     if (offer && (confirmOffer || addedVariantId)) {
@@ -115,12 +119,12 @@ export class CartService {
         line.changed = false;
       }
     }
-    return { id, currency, items, totalMinor: Number(total), canCheckout: !fulfillment?.issue && items.length > 0 && items.every((item) => item.issues.length === 0),
+    return { id, currency, items, totalMinor: Number(total), canCheckout: available && !fulfillment?.issue && items.length > 0 && items.every((item) => item.issues.length === 0),
       ...(fulfillment ? { fulfillment } : {}),
       ...(offer ? { offer: { token: offer.token, confirmationRequired: offer.lines.some(line => line.changed) } } : {}),
-      purchaseContext: { channel: context?.purchase_channel === "REFERRAL" ? "REFERRAL" : "DIRECT", available: context?.purchase_channel !== "REFERRAL" || !!active, touchId: context?.attribution_touch_id ?? null, expiresAt: context?.attribution_expires_at?.toISOString() ?? null,
+      purchaseContext: { channel: context?.purchase_channel === "REFERRAL" ? "REFERRAL" : "DIRECT", available, touchId: context?.attribution_touch_id ?? null, expiresAt: context?.attribution_expires_at?.toISOString() ?? null,
         referralProductId: context?.product_id ?? null, partnerDisplayName: context?.partner_name ?? null },
-      pendingReferral: profile?.partners_enabled !== false && context?.pending_id && context.pending_expires_at && context.pending_expires_at > new Date() && context.pending_source_active ? { touchId: context.pending_id, expiresAt: context.pending_expires_at.toISOString(), referralProductId: context.pending_product_id, partnerDisplayName: context.pending_partner_name ?? "Партнёр" } : null };
+      pendingReferral: channels.REFERRAL && context?.pending_id && context.pending_expires_at && context.pending_expires_at > new Date() && context.pending_source_active ? { touchId: context.pending_id, expiresAt: context.pending_expires_at.toISOString(), referralProductId: context.pending_product_id, partnerDisplayName: context.pending_partner_name ?? "Партнёр" } : null };
   }
 
   read(userId: string): Promise<CartView> { return this.withCart(userId); }
@@ -131,7 +135,8 @@ export class CartService {
 
   async chooseContext(userId: string, context: { channel: "DIRECT" } | { channel: "REFERRAL"; touchId: string }, confirmReplace: boolean): Promise<CartView> {
     return this.withCart(userId, async (client, cartId) => {
-      if (context.channel === "REFERRAL" && this.configurableShop && !await shopPartnersEnabled(client)) throw new CartError("REFERRAL_UNAVAILABLE");
+      if (this.configurableShop && !shopChannels(await shopCheckoutProfile(client))[context.channel])
+        throw new CartError(context.channel === "DIRECT" ? "DIRECT_UNAVAILABLE" : "REFERRAL_UNAVAILABLE");
       const count = Number((await client.query<{ count: string }>("SELECT count(*)::text AS count FROM cart_items WHERE cart_id=$1", [cartId])).rows[0]!.count);
       const current = (await client.query<{ purchase_channel: string; attribution_touch_id: string | null }>("SELECT purchase_channel,attribution_touch_id FROM carts WHERE id=$1 FOR UPDATE", [cartId])).rows[0]!;
       const changing = context.channel !== current.purchase_channel || (context.channel === "REFERRAL" && context.touchId !== current.attribution_touch_id);
@@ -153,6 +158,11 @@ export class CartService {
   put(userId: string, variantId: string, quantity: number): Promise<CartView> {
     if (!cartItemRequestSchema.safeParse({ quantity }).success) return Promise.reject(new CartError("VALIDATION_ERROR"));
     return this.withCart(userId, async (client, cartId) => {
+      const profile = this.configurableShop ? await shopCheckoutProfile(client) : undefined;
+      if (profile?.store_model) {
+        const cart = await this.project(client, cartId);
+        if (!cart.purchaseContext?.available) throw new CartError(cart.purchaseContext?.channel === "REFERRAL" ? "REFERRAL_UNAVAILABLE" : "DIRECT_UNAVAILABLE");
+      }
       const lines = (await client.query<{ variant_id: string }>("SELECT variant_id FROM cart_items WHERE cart_id = $1", [cartId])).rows;
       if (!lines.some((line) => line.variant_id === variantId) && lines.length >= MAX_CART_LINES) throw new CartError("CART_LINE_LIMIT_EXCEEDED");
       const reference = (await client.query<{ product_id: string }>("SELECT product_id FROM product_variants WHERE id = $1", [variantId])).rows[0];

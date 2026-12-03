@@ -238,6 +238,7 @@ model ShopSetting {
   fulfillment     String       @db.VarChar(12)
   pickupPoints    Json         @default("[]") @map("pickup_points") @db.JsonB
   partnersEnabled Boolean      @map("partners_enabled")
+  storeModel      Json?        @map("store_model") @db.JsonB
   effectiveAt     DateTime     @map("effective_at") @db.Timestamptz(6)
   changedBy       String       @map("changed_by") @db.Uuid
   shopCurrency    ShopCurrency @relation(fields: [currency], references: [currency], onDelete: NoAction, onUpdate: NoAction)
@@ -1019,6 +1020,8 @@ model ProductFulfillmentRole {
   fulfillerIsPartner Boolean @map("fulfiller_is_partner")
   paymentRecipientIsPartner Boolean @map("payment_recipient_is_partner")
   shopShareUnitMinor Int? @map("shop_share_unit_minor")
+  modelPricing Boolean @default(false) @map("model_pricing")
+  inheritedModelVersion Int? @map("inherited_model_version")
   product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
   stockOwner Partner? @relation(fields: [stockOwnerPartnerId], references: [id], onDelete: Restrict)
 

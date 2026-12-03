@@ -75,6 +75,7 @@ async function runInboxLoop(): Promise<void> {
         appBaseUrl: runtime.APP_BASE_URL,
         supportContact: runtime.SUPPORT_CONTACT,
         nativeCommerce: true,
+        ownerTelegramId: runtime.SHOP_OWNER_TELEGRAM_ID ?? (runtime.ADMIN_TELEGRAM_IDS.length === 1 ? runtime.ADMIN_TELEGRAM_IDS[0] : undefined),
         shop: await shopSettings.presentation(),
       });
       await inbox.complete(update);

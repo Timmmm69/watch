@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { minorToRubles, productFulfillmentInputSchema, rublesToMinor, type ProductFulfillmentInput } from "@watch/contracts";
 
-type Model = { partners: { id: string; name: string }[]; stockOwnerLocked: boolean; settings: ProductFulfillmentInput };
+type Model = { partners: { id: string; name: string }[]; stockOwnerLocked: boolean; settings: ProductFulfillmentInput;
+  modelConfigured?: boolean; modelSource?: "INHERITED" | "OVERRIDE" | "EXISTING" };
 const messages: Record<string, string> = {
   EDIT_CONFLICT: "Настройки уже изменились. Загрузите текущие настройки и повторите изменение.",
   STOCK_OWNER_LOCKED: "У товара есть остаток или история заказов. Для другого владельца создайте новый товар.",
@@ -21,6 +22,7 @@ export function AdminFulfillmentRoles({ productId, csrfToken }: { productId: str
   const [fulfiller, setFulfiller] = useState<"SHOP" | "PARTNER">("PARTNER");
   const [paymentRecipient, setPaymentRecipient] = useState<"SHOP" | "PARTNER">("SHOP");
   const [share, setShare] = useState("");
+  const [useSettlement, setUseSettlement] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
@@ -33,6 +35,10 @@ export function AdminFulfillmentRoles({ productId, csrfToken }: { productId: str
       setFulfiller(result.settings.fulfiller);
       setPaymentRecipient(result.settings.paymentRecipient);
       setShare(minorToRubles(result.settings.shopShareUnitMinor));
+    } else {
+      setUseSettlement(!!result.settings.settlement);
+      setPaymentRecipient(result.settings.settlement?.paymentRecipient ?? "SHOP");
+      setShare(result.settings.settlement ? minorToRubles(result.settings.settlement.shopShareUnitMinor) : "");
     }
   }
   const load = useCallback(async () => {
@@ -50,8 +56,9 @@ export function AdminFulfillmentRoles({ productId, csrfToken }: { productId: str
     const version = model.settings.version;
     setPending(true);
     try {
-      const shopShareUnitMinor = stockOwner === "PARTNER" ? rublesToMinor(share) : undefined;
-      const input = productFulfillmentInputSchema.safeParse(stockOwner === "SHOP" ? { stockOwner, version }
+      const shopShareUnitMinor = stockOwner === "PARTNER" || useSettlement ? rublesToMinor(share) : undefined;
+      const input = productFulfillmentInputSchema.safeParse(stockOwner === "SHOP" ? { stockOwner, version,
+        ...(useSettlement ? { settlement: { paymentRecipient, shopShareUnitMinor } } : {}) }
         : { stockOwner, version, partnerId, fulfiller, paymentRecipient, shopShareUnitMinor });
       if (!input.success) { setError(messages.VALIDATION_ERROR!); return; }
       const response = await fetch(endpoint, { method: "PUT", cache: "no-store",
@@ -67,6 +74,9 @@ export function AdminFulfillmentRoles({ productId, csrfToken }: { productId: str
   return <section className="app-panel space-y-3" aria-label="Роли исполнения">
     <h2 className="text-lg font-semibold">Роли исполнения</h2>
     <p>Выберите владельца товара, исполнителя и получателя оплаты. Настройки действуют для новых заказов.</p>
+    {model?.modelConfigured && <p className="text-sm text-muted">{model.modelSource === "INHERITED"
+      ? "Схема унаследована при создании карточки." : model.modelSource === "OVERRIDE"
+        ? "Исключение для этого товара." : "Карточка создана до настройки модели. Действуют прежние условия."}</p>}
     {!model?.stockOwnerLocked && <p className="text-sm text-muted">Укажите владельца товара до первого поступления на склад.</p>}
     {status && <p role="status">{status}</p>}
     {error && <p role="alert" className="text-danger">{error}</p>}
@@ -81,7 +91,25 @@ export function AdminFulfillmentRoles({ productId, csrfToken }: { productId: str
           </select>
         </label>
         {model.stockOwnerLocked && <p className="text-sm text-muted">Владелец закреплён остатками или историей заказов.</p>}
-        {stockOwner === "SHOP" && <p>Магазин хранит товар, доставляет или выдаёт его, принимает оплату и возвраты.</p>}
+        {stockOwner === "SHOP" && <>
+          <p>Магазин хранит товар, отправляет его и принимает возвраты.</p>
+          {model.modelConfigured && <label className="flex min-h-11 items-center gap-3">
+            <input type="checkbox" checked={useSettlement} onChange={event => setUseSettlement(event.target.checked)} />
+            Задать расчёт с продавцом для этого товара
+          </label>}
+          {useSettlement && <>
+            <label className="block">Кто принимает оплату при продаже через партнёра
+              <select className="app-input mt-1 min-h-11 w-full" value={paymentRecipient}
+                onChange={event => setPaymentRecipient(event.target.value as typeof paymentRecipient)}>
+                <option value="SHOP">Магазин</option><option value="PARTNER">Продавец</option>
+              </select>
+            </label>
+            <label className="block">Доля магазина за штуку, BYN
+              <input className="app-input mt-1 min-h-11 w-full" value={share} inputMode="decimal" required
+                onChange={event => setShare(event.target.value)} />
+            </label>
+          </>}
+        </>}
         {stockOwner === "PARTNER" && <>
           <label className="block">Владелец товара
             <select className="app-input mt-1 min-h-11 w-full" value={partnerId} required disabled={model.stockOwnerLocked}
