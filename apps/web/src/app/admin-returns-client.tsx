@@ -17,7 +17,8 @@ type ReturnSummary = { id: string; orderId: string; orderPublicNumber: string; s
 type Page = { items: ReturnSummary[]; total: number; page: number; limit: number };
 type OrderView = { id: string; publicNumber: string; status: string; currency: string;
   economicRegime?: string;
-  items?: { id: string; title: string; sku: string; quantity: number; unitPriceMinor: number;
+  roles?: { returnReceiverPartnerId: string | null };
+  items?: { id: string; title: string; sku: string; quantity: number; returnableQuantity?: number; unitPriceMinor: number;
     partnerCommissionUnitMinor: number }[] };
 const money = (value: number, currency: string) => new Intl.NumberFormat("ru-BY", { style: "currency", currency }).format(value / 100);
 const date = (value: string) => new Date(value).toLocaleString("ru-BY");
@@ -163,6 +164,8 @@ export function AdminReturnsScreen({ csrfToken, returnId }: { csrfToken: string;
   };
   const preview = order && order.currency
     ? (order.items ?? []).reduce((sum, item) => sum + item.partnerCommissionUnitMinor * (quantities[item.id] ?? 0), 0) : 0;
+  const returnOrder = order && ["SHIPPED", "DELIVERED", "COMPLETED"].includes(order.status) ? order : null;
+  const hasReturnableItems = returnOrder?.items?.some(item => (item.returnableQuantity ?? item.quantity) > 0);
   const acceptPhysical = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!returnId || busy.current || blocked || !inspected) return;
@@ -205,14 +208,20 @@ export function AdminReturnsScreen({ csrfToken, returnId }: { csrfToken: string;
           <label>ID заказа<input className="block min-h-11 w-full" pattern={uuidPattern} value={orderInput}
             onChange={(e) => setOrderInput(e.target.value)} /></label>
           <button className="min-h-11 rounded bg-primary text-on-primary px-4" disabled={!!pending}>Найти заказ</button></form>
-        {order && ["SHIPPED", "DELIVERED", "COMPLETED"].includes(order.status) && <form aria-label="Оформление возврата" onSubmit={submitCreate} className="mt-3 space-y-3">
-          <p>Заказ {order.publicNumber} · {labels[order.status] ?? order.status}</p>
-          {order.items?.map((item) => <div key={item.id} className="rounded bg-surface-muted p-3">
-            <p>{item.title} · {item.sku} · в заказе {item.quantity} шт.</p>
-            <p>{order.economicRegime === "DROPSHIP_MARKUP" ? "Наценка за единицу" : "Комиссия за единицу"}: {money(item.partnerCommissionUnitMinor, order.currency)}</p>
-            <label>Количество к возврату<input className="block min-h-11 w-full" type="number" min={0} max={item.quantity}
-              value={quantities[item.id] ?? 0} onChange={(e) => setQuantities({ ...quantities, [item.id]: Math.max(0, Math.min(item.quantity, Number(e.target.value) || 0)) })} /></label></div>)}
-          <p>{order.economicRegime === "DROPSHIP_MARKUP" ? "Предполагаемое сторно наценки" : "Ожидаемое уменьшение комиссии"}: {money(preview, order.currency)} — применится при завершении возврата.</p>
+        {returnOrder && <p className="mt-3">Заказ {returnOrder.publicNumber} · {labels[returnOrder.status] ?? returnOrder.status}</p>}
+        {returnOrder?.roles?.returnReceiverPartnerId && <p>Возврат по этому заказу принимает партнёр.</p>}
+        {returnOrder && !returnOrder.roles?.returnReceiverPartnerId && !hasReturnableItems && <p>В заказе больше нет товаров, доступных для возврата.</p>}
+        {returnOrder && !returnOrder.roles?.returnReceiverPartnerId && hasReturnableItems && <form aria-label="Оформление возврата" onSubmit={submitCreate} className="mt-3 space-y-3">
+          {returnOrder.items?.map((item) => {
+            const available = item.returnableQuantity ?? item.quantity;
+            return <div key={item.id} className="rounded bg-surface-muted p-3">
+              <p>{item.title} · {item.sku} · в заказе {item.quantity} шт.</p>
+              <p>Доступно к возврату {available} шт.</p>
+              <p>{returnOrder.economicRegime === "DROPSHIP_MARKUP" ? "Наценка за единицу" : "Комиссия за единицу"}: {money(item.partnerCommissionUnitMinor, returnOrder.currency)}</p>
+              <label>Количество к возврату<input className="block min-h-11 w-full" type="number" min={0} max={available} disabled={available === 0}
+                value={quantities[item.id] ?? 0} onChange={(e) => setQuantities({ ...quantities, [item.id]: Math.max(0, Math.min(available, Number(e.target.value) || 0)) })} /></label></div>;
+          })}
+          <p>{returnOrder.economicRegime === "DROPSHIP_MARKUP" ? "Предполагаемое сторно наценки" : "Ожидаемое уменьшение комиссии"}: {money(preview, returnOrder.currency)} — применится при завершении возврата.</p>
           <label className="block">Причина возврата<textarea className="block w-full" required maxLength={1000} value={reason} onChange={(e) => setReason(e.target.value)} /></label>
           <button className="min-h-11 rounded bg-primary text-on-primary px-4" disabled={!!pending || !Object.values(quantities).some((q) => q > 0)}>{pending === "create" ? "Сохранение…" : "Зарегистрировать возврат"}</button>
           <button type="button" className="min-h-11 px-4 underline" disabled={!!pending} onClick={() => { setOrder(null); setQuantities({}); setReason(""); setOrderInput(""); }}>Сбросить</button>

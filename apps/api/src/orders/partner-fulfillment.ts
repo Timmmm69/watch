@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { adminOrderTransitions, type OrderStatus, type PickupPoint } from "@watch/contracts";
+import { returnableQuantitySql } from "../returns/availability.js";
 import { FulfillmentRoleError } from "../shop/fulfillment-roles.js";
 
 type TaskRow = {
@@ -8,7 +9,7 @@ type TaskRow = {
   fulfiller: boolean; canReceiveReturn: boolean; contact: {
     recipientName: string | null; phone: string | null; address: string | null; comment: string | null;
   } | null;
-  items: { id: string; title: string; quantity: number }[];
+  items: { id: string; title: string; quantity: number; returnableQuantity: number }[];
   returns: { id: string; status: string; items: {
     id: string; orderItemId: string; title: string; quantity: number; inspectedQuantity: number
   }[] }[];
@@ -51,7 +52,8 @@ export class PartnerFulfillmentService {
           'address', CASE WHEN r.fulfiller_partner_id=$1 AND o.status IN ('PLACED','CONFIRMED','FULFILLING','SHIPPED') THEN d.address END,
           'comment', CASE WHEN r.fulfiller_partner_id=$1 AND o.status IN ('PLACED','CONFIRMED','FULFILLING','READY_FOR_PICKUP','SHIPPED') THEN d.comment END
         ) END AS contact,
-        (SELECT jsonb_agg(jsonb_build_object('id',i.id,'title',i.title_snapshot,'quantity',i.quantity) ORDER BY i.id)
+        (SELECT jsonb_agg(jsonb_build_object('id',i.id,'title',i.title_snapshot,'quantity',i.quantity,
+          'returnableQuantity', CASE WHEN r.return_receiver_partner_id=$1 THEN ${returnableQuantitySql} ELSE 0 END) ORDER BY i.id)
           FROM order_items i WHERE i.order_id=o.id) AS items,
         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',rt.id,'status',rt.status,'items',(
           SELECT jsonb_agg(jsonb_build_object('id',ri.id,'orderItemId',ri.order_item_id,'title',i.title_snapshot,

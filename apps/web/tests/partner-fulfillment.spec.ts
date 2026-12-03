@@ -17,7 +17,7 @@ function overview() {
     orders: [{
       id: orderId, publicNumber: "W-STAGE4", status: "READY_FOR_PICKUP", totalMinor: 10000, currency: "BYN",
       pickupPoint: { name: "Точка на проспекте", address: "Минск, проспект Победителей, 1", hours: "10:00–20:00" },
-      items: [{ id: "line-1", title: "Часы", quantity: 1 }], allowedActions: ["DELIVERED", "CANCELLED"], overduePickup: true,
+      items: [{ id: "line-1", title: "Часы", quantity: 1, returnableQuantity: 1 }], allowedActions: ["DELIVERED", "CANCELLED"], overduePickup: true,
       contact: { recipientName: "Получатель", phone: "+375 29 000 00 00", address: "Минск", comment: "Позвонить" },
       canReceiveReturn: true,
       returns: [] as { id: string; status: string; items: { id: string; orderItemId: string; title: string; quantity: number; inspectedQuantity: number }[] }[]
@@ -87,6 +87,7 @@ test("retries an unacknowledged return, then registers a new identical partial r
   order.status = "DELIVERED";
   order.allowedActions = [];
   order.items[0]!.quantity = 2;
+  order.items[0]!.returnableQuantity = 2;
   const keys: string[] = [];
   const returnsByKey = new Map<string, string>();
   await page.route("**/api/v1/partner/fulfillment", (route) => route.fulfill({ json: current }));
@@ -98,6 +99,7 @@ test("retries an unacknowledged return, then registers a new identical partial r
     if (!id) {
       id = randomUUID();
       returnsByKey.set(key, id);
+      order.items[0]!.returnableQuantity -= 1;
       order.returns.push({ id, status: "REQUESTED", items: [{ id: randomUUID(), orderItemId: "line-1", title: "Часы", quantity: 1, inspectedQuantity: 0 }] });
     }
     if (keys.length === 1) await route.abort();
@@ -118,8 +120,10 @@ test("retries an unacknowledged return, then registers a new identical partial r
   await submit.click();
   await expect(page.getByText("Возврат · Ожидает приёмки")).toHaveCount(1);
   await fill();
+  await expect(form.getByRole("spinbutton")).toHaveAttribute("max", "1");
   await submit.click();
   await expect(page.getByText("Возврат · Ожидает приёмки")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "Принять возврат" })).toHaveCount(0);
   expect(keys).toHaveLength(3);
   expect(keys[1]).toBe(keys[0]);
   expect(keys[2]).not.toBe(keys[0]);
@@ -129,6 +133,9 @@ test("partner can reject only a requested return after entering a reason", async
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route("**/api/v1/auth/session", (route) => route.fulfill({ json: { csrfToken: "fixture" } }));
   const current = overview();
+  current.orders[0].status = "DELIVERED";
+  current.orders[0].items[0]!.quantity = 2;
+  current.orders[0].items[0]!.returnableQuantity = 0;
   const requested = { id: returnId, status: "REQUESTED",
     items: [{ id: "return-line-1", orderItemId: "line-1", title: "Часы", quantity: 1, inspectedQuantity: 0 }] };
   const completed = { ...requested, id: "00000000-0000-4000-8000-000000000403", status: "COMPLETED" };
@@ -138,11 +145,13 @@ test("partner can reject only a requested return after entering a reason", async
     expect(route.request().headers()["x-csrf-token"]).toBe("fixture");
     expect(route.request().postDataJSON()).toEqual({ reason: "Покупатель отозвал заявку" });
     requested.status = "REJECTED";
+    current.orders[0].items[0]!.returnableQuantity = 1;
     await route.fulfill({ json: { id: returnId, status: requested.status } });
   });
 
   await page.goto("/partner/fulfillment");
   const pendingReturn = page.getByRole("region", { name: `Возврат ${returnId}` });
+  await expect(page.getByRole("button", { name: "Принять возврат" })).toHaveCount(0);
   await page.getByRole("button", { name: "Отклонить возврат" }).click();
   const form = pendingReturn.getByRole("form", { name: `Отклонение возврата ${returnId}` });
   const confirm = form.getByRole("button", { name: "Подтвердить отклонение" });
@@ -152,6 +161,8 @@ test("partner can reject only a requested return after entering a reason", async
   await expect(pendingReturn).toContainText("Возврат · Отклонён");
   await expect(page.getByRole("button", { name: "Отклонить возврат" })).toHaveCount(0);
   await expect(page.getByRole("region", { name: `Возврат ${completed.id}` })).toContainText("Возврат · Завершён");
+  await page.getByRole("button", { name: "Принять возврат" }).click();
+  await expect(page.getByRole("spinbutton")).toHaveAttribute("max", "1");
 });
 
 test("partner workbench hides contacts absent from server projection", async ({ page }) => {
@@ -228,6 +239,8 @@ test("replays a committed inspection after the response is lost, then records a 
     };
 
     await page.goto("/partner/fulfillment");
+    await expect(page.getByText("Осмотрено 0 из 4 шт.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Принять возврат" })).toHaveCount(0);
     expect(await saved()).toEqual({ stock: 0, movements: 0, audits: 0 });
     await submitOne();
     await expect(page.getByRole("main").getByRole("alert")).toContainText("Не удалось подтвердить сохранение осмотра");

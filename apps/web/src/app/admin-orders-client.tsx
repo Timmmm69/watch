@@ -28,7 +28,7 @@ type Order = { id: string; publicNumber: string; status: string; totalMinor: num
   partnerIdSnapshot: string | null; attributionTouchId: string | null; commissionEligibleSnapshot: boolean; allowedTransitions: string[];
   completionEligibleAt: string | null; timeline: { status: string; at: string }[];
   fulfillment?: { recipientName: string | null; phone: string | null; address: string | null; comment: string | null; redactedAt: string | null } | null;
-  items?: { id: string; title: string; sku: string; quantity: number; unitPriceMinor: number; lineTotalMinor: number;
+  items?: { id: string; title: string; sku: string; quantity: number; returnableQuantity?: number; unitPriceMinor: number; lineTotalMinor: number;
     attributes: Record<string, unknown>; partnerCommissionUnitMinor: number; supplierSettlementUnitMinor: number | null;
     partnerRuleSnapshot?: PartnerRuleSnapshot | null }[];
   reservations?: { id: string; status: string; quantity: number; reconciliationMethod: string | null; reconciliationReference: string | null;
@@ -205,6 +205,7 @@ export function AdminOrdersScreen({ csrfToken, orderId, canConfigurePartnerRules
         </dl>
       </section>}
       {["SHIPPED", "DELIVERED", "COMPLETED"].includes(order.status) && orderId && !order.roles?.returnReceiverPartnerId &&
+        order.items?.some(item => (item.returnableQuantity ?? item.quantity) > 0) &&
         <p><Link className="inline-flex min-h-11 items-center underline" href={`/admin/returns?order=${orderId}`}>Оформить возврат</Link>
           {order.status === "SHIPPED" && " · В том числе отказ от получения или недоставка"}</p>}
       {!order.roles?.fulfillerPartnerId && <section><h2 className="font-semibold">Получатель</h2>{order.fulfillment && !order.fulfillment.redactedAt ? <>
