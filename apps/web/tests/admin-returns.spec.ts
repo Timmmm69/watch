@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { readable } from "./contrast";
 
 const id = "00000000-0000-4000-8000-000000000001";
 const returnId = "00000000-0000-4000-8000-000000000002";
@@ -13,6 +14,37 @@ const order = { id, publicNumber: "W-0123456789AB", status: "DELIVERED", currenc
 test.beforeEach(async ({ page }) => {
   await page.route("https://telegram.org/js/telegram-web-app.js", (route) => route.fulfill({ contentType: "application/javascript", body: "" }));
 });
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`return inspection form is readable at 390 px in ${colorScheme} mode`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme });
+    await page.route("**/api/v1/auth/session", route => route.fulfill({
+      json: { user: { firstName: "Admin" }, csrfToken: "fixture", isAdmin: true }
+    }));
+    await page.route(`**/api/v1/admin/returns/${returnId}`, route => route.fulfill({
+      json: {
+        ...detail,
+        status: "COMPLETED",
+        items: [{ ...detail.items[0], physicalAcceptanceAllowed: true, inspectedQuantity: 0, saleableQuantity: 0 }]
+      }
+    }));
+    await page.goto(`/admin/returns/${returnId}`);
+    const form = page.getByRole("form", { name: "Физический приём возврата" });
+    for (const name of ["Фактически получено, T31", "Из них пригодно, T31", "Основание приёмки"]) {
+      await readable(form.locator("label").filter({ hasText: name }));
+      await readable(form.getByLabel(name, { exact: true }));
+    }
+    await readable(form.locator("label").filter({ hasText: "Подтверждаю, что товар получен" }));
+    await form.getByLabel("Фактически получено, T31", { exact: true }).fill("1");
+    await page.keyboard.press("Tab");
+    await expect(form.getByLabel("Из них пригодно, T31", { exact: true })).toBeFocused();
+    await form.getByLabel("Основание приёмки", { exact: true }).fill("Тестовый осмотр");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await form.screenshot({ path: testInfo.outputPath(`return-inspection-${colorScheme}.png`) });
+  });
+}
+
 test("non-Admin sees permission state without requesting return data", async ({ page }) => {
   let requests = 0;
   await page.route("**/api/v1/auth/session", (route) => route.fulfill({ json: { user: { firstName: "Buyer" }, csrfToken: "fixture", isAdmin: false } }));
