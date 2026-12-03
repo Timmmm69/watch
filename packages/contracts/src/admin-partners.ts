@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { partnerGuideAcceptanceSchema } from "./partner-admission.js";
 
 const count = z.number().int().nonnegative().safe();
 const amount = z.number().int().safe();
@@ -27,6 +28,7 @@ export const adminPartnerListResponseSchema = z.object({
 });
 export const adminPartnerDetailSchema = adminPartnerSummarySchema.extend({
   partnerTermsReacceptRequired: z.boolean(),
+  guideAcceptances: z.array(partnerGuideAcceptanceSchema).optional(),
   referralLinks: z.object({ page: count, limit: count, total: count, items: z.array(z.object({
     id: z.string().uuid(), productId: z.string().uuid().nullable(), status: z.enum(["ACTIVE", "DISABLED"]),
     createdAt: z.string().datetime(), disabledAt: z.string().datetime().nullable(), disableReason: z.string().nullable()

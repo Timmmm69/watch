@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { rublesToMinor, shopSettingsInputSchema, type ShopPickupPoint, type ShopSettings, type ShopSettingsInput } from "@watch/contracts";
 import { buttonClass, Field, inputClass } from "./admin-catalog-common";
 import { AdminPartnerRules } from "./admin-partner-rules";
+import { AdminPartnerAdmission } from "./admin-partner-admission";
 import { AdminStoreModel, modelFormIssue } from "./admin-store-model";
 
 type Preview = {
@@ -14,7 +15,9 @@ type Preview = {
 const endpoint = "/api/v1/admin/shop-settings";
 const amount = (minor: number, currency: string) => new Intl.NumberFormat("ru", { style: "currency", currency }).format(minor / 100);
 
-export function AdminShopSettings({ csrfToken, canConfigurePartnerRules }: { csrfToken: string; canConfigurePartnerRules?: boolean | undefined }) {
+export function AdminShopSettings({ csrfToken, canConfigurePartnerRules, canConfigureAdmission }: {
+  csrfToken: string; canConfigurePartnerRules?: boolean | undefined; canConfigureAdmission?: boolean | undefined;
+}) {
   const [settings, setSettings] = useState<ShopSettings>();
   const [original, setOriginal] = useState<ShopSettings>();
   const [pending, setPending] = useState(false);
@@ -189,6 +192,7 @@ export function AdminShopSettings({ csrfToken, canConfigurePartnerRules }: { csr
       <AdminStoreModel key={settings.version} settings={settings} onChange={edit} />
       <button className={buttonClass} disabled={pending || conflicted || !!modelFormIssue(settings)}>Сохранить настройки</button>
     </form>}
+    {canConfigureAdmission && original?.partnersEnabled && <AdminPartnerAdmission csrfToken={csrfToken} />}
     {canConfigurePartnerRules && original?.partnersEnabled && original.currency === "BYN" &&
       <AdminPartnerRules csrfToken={csrfToken} timezone={original.timezone} />}
     {settings && <section className="app-panel space-y-3">

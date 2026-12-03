@@ -13,6 +13,8 @@ import { verifyS12FinancialData } from "../finance/gate.js";
 import { verifyInstalledRelease } from "../operations/readiness.js";
 import { cleanupTransportData, startScheduledCleanup } from "../operations/maintenance.js";
 import { ShopSettingsService } from "../shop/settings.js";
+import { PartnerAdmissionService } from "../partner/admission.js";
+import { PartnerRulesService } from "../shop/partner-rules.js";
 import { writeFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +24,8 @@ const runtime = loadApiRuntimeConfig();
 if (runtime.INVENTORY_PROVIDER !== "native") throw new Error("Referral commerce requires INVENTORY_PROVIDER=native and explicit inventory initialization");
 const pool = createDatabasePool(runtime.DATABASE_URL);
 const shopSettings = new ShopSettingsService(pool,runtime.PLATFORM_CURRENCY,runtime.BUSINESS_TIMEZONE);
+const partnerAdmission = new PartnerAdmissionService(pool,
+  new PartnerRulesService(pool, runtime.PLATFORM_CURRENCY, runtime.ORDER_HOLD_DAYS, runtime.MIN_PAYOUT_MINOR), runtime.TELEGRAM_BOT_USERNAME);
 try {
   await verifyInstalledRelease(pool, runtime);
   await verifyS12FinancialData(pool);
@@ -70,10 +74,13 @@ async function runInboxLoop(): Promise<void> {
       continue;
     }
     try {
+      const sellerContact = await partnerAdmission.sellerContact();
       await processTelegramUpdate(pool, update.payload, {
         token: runtime.TELEGRAM_BOT_TOKEN,
         appBaseUrl: runtime.APP_BASE_URL,
         supportContact: runtime.SUPPORT_CONTACT,
+        sellerContact,
+        sellerAdmissionConfigured: sellerContact !== undefined,
         nativeCommerce: true,
         ownerTelegramId: runtime.SHOP_OWNER_TELEGRAM_ID ?? (runtime.ADMIN_TELEGRAM_IDS.length === 1 ? runtime.ADMIN_TELEGRAM_IDS[0] : undefined),
         shop: await shopSettings.presentation(),
