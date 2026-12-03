@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { cartFulfillment, fulfillmentRolesAvailable, insertPartnerOrderRoles, partnerRole, readProductFulfillmentRoles } from "../shop/fulfillment-roles.js";
 import { lockShopSettings, shopChannels, shopCheckoutProfile } from "../shop/settings.js";
+import type { PartnerAdmissionService } from "../partner/admission.js";
 import { currentPartnerRules } from "../shop/partner-rules.js";
 import type { LegalDocumentRef, LegalDocumentType } from "@watch/config";
 import { dropshipCheckoutRequestSchema, MAX_ORDER_TOTAL_MINOR, type DropshipCheckoutOrder } from "@watch/contracts";
@@ -24,7 +25,8 @@ interface OrderRow {
 export class DropshipCheckoutService {
   private readonly inventory: NativeInventoryService;
   constructor(private readonly pool: Pool, private readonly currency: string,
-    private readonly legal: Partial<Record<LegalDocumentType, LegalDocumentRef>>, private readonly configurableShop = false) {
+    private readonly legal: Partial<Record<LegalDocumentType, LegalDocumentRef>>, private readonly configurableShop = false,
+    private readonly admission?: PartnerAdmissionService) {
     this.inventory = new NativeInventoryService(pool);
   }
 
@@ -53,7 +55,7 @@ export class DropshipCheckoutService {
     const request = parsed.data;
     const fingerprint = createHash("sha256").update(JSON.stringify(request)).digest("hex");
     return inventoryTransaction(this.pool, async (client) => {
-      if (this.configurableShop) await lockShopSettings(client);
+      if (this.configurableShop || this.admission) await lockShopSettings(client);
       // Partner first, shared with block/status/payout operations. FOR SHARE on User
       // prevents a concurrent user block from passing the eligibility check.
       const partner = (await client.query<{ id: string; status: string }>(
@@ -68,6 +70,7 @@ export class DropshipCheckoutService {
         if (existing.request_fingerprint !== fingerprint) throw new CheckoutError("IDEMPOTENCY_CONFLICT");
         return { order: await this.project(client, existing), created: false };
       }
+      if (await this.admission?.requiresAcceptance(partner.id, client)) throw new CheckoutError("TERMS_REACCEPT_REQUIRED");
       const profile = this.configurableShop ? await shopCheckoutProfile(client) : undefined;
       if (!shopChannels(profile).PARTNER) {
         if (!profile?.store_model) throw new CheckoutError("PARTNER_REQUIRED");

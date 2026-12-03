@@ -26,6 +26,8 @@ import { PartnerEarningsService } from "../src/finance/earnings.js";
 import { AnalyticsService } from "../src/analytics/analytics.js";
 import { ShopSettingsService } from "../src/shop/settings.js";
 import { PartnerRulesService } from "../src/shop/partner-rules.js";
+import { PartnerAdmissionService } from "../src/partner/admission.js";
+import { AdminPartnerService } from "../src/partner/admin.js";
 import { FulfillmentRolesService } from "../src/shop/fulfillment-roles.js";
 import { PartnerSettlementService } from "../src/finance/partner-settlement.js";
 import { PartnerFulfillmentService } from "../src/orders/partner-fulfillment.js";
@@ -41,7 +43,7 @@ export function disposableUrl() {
 }
 
 export async function dropshipFixture(quantity = 10, cost = "800.02", adminAccess = false, migrationThrough = "99999999999999",
-  historicalBuyerFlow = false, configurableShop = false) {
+  historicalBuyerFlow = false, configurableShop = false, admissionEnabled = false) {
   const url = disposableUrl();
   const appBaseUrl = process.env.WATCH_TEST_APP_BASE_URL ?? process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3000";
   if (!url) throw new Error("WATCH_T48_DATABASE_URL is required");
@@ -91,6 +93,8 @@ export async function dropshipFixture(quantity = 10, cost = "800.02", adminAcces
   const slug = (await pool.query<{ slug: string }>("SELECT slug FROM products")).rows[0]!.slug;
   const service = new DropshipCheckoutService(pool, "BYN", docs);
   const legal = new LegalDocuments(pool, docs);
+  const partnerRules = new PartnerRulesService(pool, "BYN", 14, 5000);
+  const admission = admissionEnabled ? new PartnerAdmissionService(pool, partnerRules, "test_bot") : undefined;
   const catalog = new CatalogService(pool, "BYN", undefined, undefined, undefined, true, configurableShop || !historicalBuyerFlow, configurableShop);
   const views = new OrderViewService(pool, "@test_support");
   const adminIds = adminAccess ? new Set(["3"]) : new Set<string>();
@@ -98,8 +102,9 @@ export async function dropshipFixture(quantity = 10, cost = "800.02", adminAcces
   const app = createApp({ ownerCatalog: new OwnerCatalogService(pool, "BYN", storage, resolve(process.cwd(), "../../apps/api/fixtures/demo-catalog"), configurableShop), inventory: { service: new InventoryService(pool) }, nativeCommerce: configurableShop || !historicalBuyerFlow, supportContact: "@test_support", logger: false, checkReadiness: async () => undefined,
     earnings: new PartnerEarningsService(pool),
     ...(configurableShop ? { shopSettings: new ShopSettingsService(pool, "BYN", "Europe/Minsk"),
-      partnerRules: new PartnerRulesService(pool, "BYN", 14, 5000), fulfillmentRoles: new FulfillmentRolesService(pool),
+      partnerRules, fulfillmentRoles: new FulfillmentRolesService(pool),
       partnerSettlement: new PartnerSettlementService(pool), partnerFulfillment: new PartnerFulfillmentService(pool, 86400) } : {}),
+    ...(admission ? { partnerAdmission: admission, adminPartners: new AdminPartnerService(pool, legal) } : {}),
     auth: { store: new SessionStore(pool, adminIds), csrfSecret, appBaseUrl, adminIds: () => adminIds,
       botToken: "123456:TEST_ONLY_referral", ...(configurableShop ? { ownerTelegramId: "3" } : {}) },
     ...(adminAccess ? { orders, returns, money: new OrderMoneyService(pool), payouts: new PayoutService(pool, "BYN", docs.PARTNER_TERMS, configurableShop ? 5000 : 1, configurableShop),
@@ -108,10 +113,10 @@ export async function dropshipFixture(quantity = 10, cost = "800.02", adminAcces
     // separated production endpoints in all disposable API fixtures.
     checkout: historicalBuyerFlow ? new CheckoutService(pool, "BYN", docs) : new DropshipCheckoutService(pool, "BYN", docs),
     buyerCheckout: new CheckoutService(pool, "BYN", docs, undefined, configurableShop),
-    partnerCheckout: new DropshipCheckoutService(pool, "BYN", docs, configurableShop),
-    legal, partner: new PartnerService(pool, legal, configurableShop), orderViews: views,
+    partnerCheckout: new DropshipCheckoutService(pool, "BYN", docs, configurableShop, admission),
+    legal, partner: new PartnerService(pool, legal, configurableShop, admission), orderViews: views,
     catalog: { service: catalog }, assets: { service: new AssetService(pool, storage) },
-    cart: new CartService(pool, "BYN", undefined, configurableShop), referral: new ReferralService(pool, legal, "test_bot") });
+    cart: new CartService(pool, "BYN", undefined, configurableShop), referral: new ReferralService(pool, legal, "test_bot", admission) });
   const request = (r = 14500, q = 1) => ({ items: [{ variantId: variant.id, quantity: q, expectedDropshipPriceMinor: 10000, customerUnitPriceMinor: r }],
     recipientName: "Тестовый получатель", phone: "+375 (29) 123-45-67", address: "TEST ONLY Минск, адрес", comment: "",
     partnerTermsDocumentId: docs.PARTNER_TERMS.id, privacyDocumentId: docs.PRIVACY.id, privacyAcknowledged: true });

@@ -17,20 +17,22 @@ export function contactUrl(contact: string, draft?: string): string | undefined 
   return undefined;
 }
 
-export function ShopContact({ contact = "", draft, label = "Связаться с магазином", primary = false }: { contact?: string; draft?: string; label?: string; primary?: boolean }) {
+export function ShopContact({ contact = "", draft, label = "Связаться с магазином", primary = false, seller = false }: {
+  contact?: string; draft?: string; label?: string; primary?: boolean; seller?: boolean;
+}) {
   const [copyState, setCopyState] = useState("");
   const url = contactUrl(contact, draft);
   const copy = async () => {
     try { await navigator.clipboard.writeText(draft!); setCopyState("Запрос скопирован. Отправьте его в магазин самостоятельно."); }
     catch { setCopyState("Не удалось скопировать. Выделите и скопируйте текст запроса вручную."); }
   };
-  return <section aria-label="Связь с магазином" className="space-y-3 break-words">
+  return <section aria-label={seller ? "Связь с поддержкой продавцов" : "Связь с магазином"} className="space-y-3 break-words">
     {draft && <><p className="whitespace-pre-wrap select-text">{draft}</p>
       <button type="button" className="app-button" onClick={() => void copy()}>Скопировать запрос</button>
       <p className="text-sm text-muted">Запрос отправляете вы. При обращении согласуйте итоговую стоимость и доставку.</p></>}
     {url ? <a className={`app-button${primary ? " app-button-primary" : ""}`} href={url} target="_blank" rel="noopener noreferrer">{label}</a>
-      : contact.trim() ? <p>Контакт магазина: <span className="select-text">{contact}</span></p>
-      : <p>Контакт магазина пока недоступен. Обратитесь через раздел помощи в Telegram-боте.</p>}
+      : contact.trim() ? <p>{seller ? "Контакт для продавцов" : "Контакт магазина"} · <span className="select-text">{contact}</span></p>
+      : <p>{seller ? "Контакт для продавцов" : "Контакт магазина"} пока недоступен. Обратитесь через раздел помощи в Telegram-боте.</p>}
     {copyState && <p role="status">{copyState}</p>}
   </section>;
 }
