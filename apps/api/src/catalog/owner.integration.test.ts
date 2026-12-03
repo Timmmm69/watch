@@ -201,6 +201,26 @@ describe.skipIf(!disposableUrl())(
         (await f.pool.query("SELECT count(*)::int n FROM orders")).rows[0].n,
       ).toBe(0);
     });
+    it("rejects reusing a stock count key for different counts with the same adjustment", async () => {
+      const p = await detail(await create());
+      const url = `/api/v1/admin/shop/variants/${p.variants[0].id}/stock`;
+      const count = {
+        kind: "COUNT",
+        quantity: 1,
+        expectedOnHand: 2,
+        operationKey: randomUUID(),
+        reason: "Пересчёт",
+        occurredAt: new Date().toISOString(),
+      };
+      expect((await call("POST", url, count)).statusCode).toBe(200);
+      expect((await call("POST", url, { ...count, kind: "RECEIPT", quantity: 3, operationKey: randomUUID() })).statusCode).toBe(200);
+      expect((await call("POST", url, count)).json()).toMatchObject({ replayed: true });
+      const changed = { ...count, quantity: 3, expectedOnHand: 4 };
+      expect((await call("POST", url, changed)).json()).toMatchObject({ error: { code: "IDEMPOTENCY_CONFLICT" } });
+      expect((await call("GET", url)).json()).toMatchObject({ onHand: 4 });
+      expect((await call("POST", url, { ...changed, operationKey: randomUUID() })).statusCode).toBe(200);
+      expect((await call("GET", url)).json()).toMatchObject({ onHand: 3 });
+    });
     it("seeds eight test models alongside real catalog once and preserves edited stock", async () => {
       const before = await f.catalog.getProduct(f.product);
       const one = await call("POST", "/api/v1/admin/shop/test-catalog", {

@@ -18,6 +18,15 @@ interface StoredPayout {
   processed_by_admin_user_id: string | null; processed_at: Date | null; external_reference: string | null; note: string | null;
 }
 
+async function allocatableCommissions(client: PoolClient, partnerId: string) {
+  return (await client.query<{ id: string; available_at: Date | null; allocatable: string }>(`SELECT c.id,c.available_at,
+    (GREATEST(c.gross_amount_minor-c.reversed_amount_minor,0)::bigint-
+      COALESCE((SELECT SUM(a.amount_minor) FROM payout_allocations a JOIN payouts p ON p.id=a.payout_id
+        WHERE a.commission_id=c.id AND p.status IN ('REQUESTED','PAID')),0))::text AS allocatable
+    FROM commissions c WHERE c.partner_id=$1 AND c.state='EARNED'
+    ORDER BY c.available_at,c.id FOR UPDATE OF c`, [partnerId])).rows;
+}
+
 export class PayoutService {
   constructor(private readonly pool: Pool, private readonly currency: string,
     private readonly terms: LegalDocumentRef, private readonly minimumMinor = 5000, private readonly configurableShop = false) {}
@@ -97,7 +106,7 @@ export class PayoutService {
         if (!safeFinancialReferenceSchema.safeParse(externalReference).success) throw new PayoutError("VALIDATION_ERROR");
         const duplicate = await client.query("SELECT id FROM payouts WHERE external_reference=$1 AND id<>$2 AND status='PAID'", [externalReference, id]);
         if (duplicate.rowCount) throw new PayoutError("IDEMPOTENCY_CONFLICT");
-        const allocations = (await client.query(`SELECT a.commission_id,
+        const allocations = (await client.query<{ commission_id: string; net: number; committed: string }>(`SELECT a.commission_id,
           c.gross_amount_minor-c.reversed_amount_minor AS net,
           (SELECT sum(a2.amount_minor) FROM payout_allocations a2 JOIN payouts p ON p.id=a2.payout_id
             WHERE a2.commission_id=c.id AND p.status IN ('REQUESTED','PAID')) AS committed
@@ -106,8 +115,17 @@ export class PayoutService {
           if (Number(allocation.committed) > allocation.net || !await commissionPayable(client, allocation.commission_id, now))
             throw new PayoutError("PAYOUT_FACTS_CHANGED");
         }
-        const available = Number((await client.query("SELECT COALESCE(sum(amount_minor),0)::text AS amount FROM ledger_entries WHERE partner_id=$1 AND bucket='AVAILABLE'", [row.partner_id])).rows[0].amount);
-        if (available < 0) throw new PayoutError("PAYOUT_FACTS_CHANGED");
+        let available = BigInt((await client.query<{ amount: string }>(`SELECT COALESCE(sum(amount_minor),0)::text AS amount
+          FROM ledger_entries WHERE partner_id=$1 AND bucket='AVAILABLE'`, [row.partner_id])).rows[0]!.amount);
+        if (available < 0n) throw new PayoutError("PAYOUT_FACTS_CHANGED");
+        const checkedCommissionIds = new Set(allocations.map(allocation => allocation.commission_id));
+        // A commission outside the allocation can still be offsetting older debt.
+        for (const commission of await allocatableCommissions(client, row.partner_id)) {
+          const credit = BigInt(commission.allocatable);
+          if (credit <= 0n || checkedCommissionIds.has(commission.id) || await commissionPayable(client, commission.id, now)) continue;
+          available -= credit;
+          if (available < 0n) throw new PayoutError("PAYOUT_FACTS_CHANGED");
+        }
       }
       const group = randomUUID(), action = target === "PAID" ? "paid" : "reject";
       const entries: [string,number][] = [["PAYOUT_LOCKED",-row.amount_minor]];
@@ -205,12 +223,7 @@ export class PayoutService {
       const recent = (await client.query<{ count: number }>(`SELECT count(*)::int AS count FROM payouts
         WHERE partner_id=$1 AND requested_at>$2::timestamptz-interval '1 hour'`, [partner.id,now])).rows[0]!.count;
       if (!settlementPartnerId && recent >= 5) throw new PayoutError("RATE_LIMITED");
-      const commissions = (await client.query<{ id: string; available_at: Date | null; allocatable: string }>(`SELECT c.id,c.available_at,
-        (GREATEST(c.gross_amount_minor-c.reversed_amount_minor,0)::bigint-
-          COALESCE((SELECT SUM(a.amount_minor) FROM payout_allocations a JOIN payouts p ON p.id=a.payout_id
-            WHERE a.commission_id=c.id AND p.status IN ('REQUESTED','PAID')),0))::text AS allocatable
-        FROM commissions c WHERE c.partner_id=$1 AND c.state='EARNED'
-        ORDER BY c.available_at,c.id FOR UPDATE OF c`, [partner.id])).rows;
+      const commissions = await allocatableCommissions(client, partner.id);
       let remaining = amount;
       const allocations: { commissionId: string; amount: number }[] = [];
       // A full-balance request must not use an uncovered credit to offset old debt.
