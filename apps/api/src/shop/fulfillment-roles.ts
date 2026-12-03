@@ -17,6 +17,8 @@ export type ProductRole = {
   fulfiller_is_partner: boolean;
   payment_recipient_is_partner: boolean;
   shop_share_unit_minor: number | null;
+  model_pricing?: boolean;
+  inherited_model_version?: number | null;
   partner_name: string | null;
   partner_active: boolean;
 };
@@ -40,25 +42,33 @@ export function partnerRole(role: ProductRole | undefined): role is ProductRole 
   return !!role?.stock_owner_partner_id;
 }
 
-export function operatingGroup(role: ProductRole | undefined) {
-  return partnerRole(role) ? [role.stock_owner_partner_id, role.fulfiller_is_partner, role.payment_recipient_is_partner].join("/")
-    : "SHOP";
+export function modelSettlement(role: ProductRole | undefined, referrer: string | null) {
+  return !!role?.model_pricing && (partnerRole(role) || referrer !== null);
+}
+
+export function modelReferralReward(role: ProductRole | undefined, referrer: string | null, priceMinor: number) {
+  if (!referrer || !role?.model_pricing || (role.stock_owner_partner_id ?? referrer) !== referrer) return null;
+  return Math.max(0, priceMinor - (role.shop_share_unit_minor ?? 0));
 }
 
 export function cartFulfillment(lines: { variantId: string; productId: string; priceMinor: number }[],
-  roles: Map<string, ProductRole>, partnersEnabled: boolean) {
+  roles: Map<string, ProductRole>, partnersEnabled: boolean, referrer: string | null = null) {
   const groups = new Map<string, { variantIds: string[]; fulfiller: string; paymentRecipient: string }>();
   let unavailable = false;
   for (const line of lines) {
     const role = roles.get(line.productId);
-    const key = operatingGroup(role);
-    const partner = partnerRole(role) ? role.partner_name || "Партнёр" : "Магазин";
+    const settled = modelSettlement(role, referrer);
+    const owner = role?.stock_owner_partner_id;
+    const partnerPayment = !!role?.payment_recipient_is_partner && (owner || settled);
+    const key = [owner ?? "SHOP", !!role?.fulfiller_is_partner, !!partnerPayment, settled].join("/");
+    const partner = role?.partner_name || "Партнёр";
     const group = groups.get(key) ?? { variantIds: [],
       fulfiller: role?.fulfiller_is_partner ? partner : "Магазин",
-      paymentRecipient: role?.payment_recipient_is_partner ? partner : "Магазин" };
+      paymentRecipient: partnerPayment ? partner : "Магазин" };
     group.variantIds.push(line.variantId);
     groups.set(key, group);
-    if (partnerRole(role) && (!partnersEnabled || !role.partner_active || role.shop_share_unit_minor > line.priceMinor))
+    if ((owner && (!partnersEnabled || !role?.partner_active)) ||
+      ((owner || settled) && (role?.shop_share_unit_minor ?? 0) > line.priceMinor))
       unavailable = true;
   }
   return { groups: [...groups.values()], issue: groups.size > 1 ? "SEPARATE_ORDERS" as const
@@ -66,11 +76,29 @@ export function cartFulfillment(lines: { variantId: string; productId: string; p
 }
 
 export async function insertPartnerOrderRoles(client: PoolClient, orderId: string, introducedBy: string | null,
-  role: ProductRole & { stock_owner_partner_id: string }) {
-  const partnerId = role.stock_owner_partner_id;
+  role: ProductRole) {
+  const owner = role.stock_owner_partner_id;
   await client.query(`INSERT INTO order_role_snapshots (order_id,introduced_by_partner_id,stock_owner_partner_id,
     fulfiller_partner_id,payment_recipient_partner_id,return_receiver_partner_id) VALUES ($1,$2,$3,$4,$5,$4)`,
-  [orderId, introducedBy, partnerId, role.fulfiller_is_partner ? partnerId : null, role.payment_recipient_is_partner ? partnerId : null]);
+  [orderId, introducedBy, owner, role.fulfiller_is_partner ? owner : null,
+    role.payment_recipient_is_partner ? owner ?? introducedBy : null]);
+}
+
+export async function inheritProductRoles(client: PoolClient, productId: string) {
+  const profile = await shopCheckoutProfile(client);
+  const scheme = profile?.store_model?.scheme;
+  if (!profile?.store_model) return;
+  const partnerId = scheme?.stockOwner === "PARTNER" ? scheme.partnerId : null;
+  if (partnerId && !(await activePartner(client, partnerId)).rowCount) throw new FulfillmentRoleError("PARTNER_UNAVAILABLE");
+  await client.query(`INSERT INTO product_fulfillment_roles (product_id,version,stock_owner_partner_id,
+    fulfiller_is_partner,payment_recipient_is_partner,shop_share_unit_minor,model_pricing,inherited_model_version)
+    VALUES ($1,1,$2,$3,$4,$5,$6,$7)`, [productId, partnerId, partnerId !== null,
+    scheme?.paymentRecipient === "PARTNER", scheme?.shopShareUnitMinor ?? null, !!scheme, profile.version]);
+}
+
+function activePartner(client: PoolClient, partnerId: string) {
+  return client.query(`SELECT p.id FROM partners p JOIN users u ON u.id=p.user_id
+    WHERE p.id=$1 AND p.status='ACTIVE' AND NOT u.is_blocked FOR SHARE OF p`, [partnerId]);
 }
 
 export async function readOrderRoles(db: Queryable, orderId: string) {
@@ -101,12 +129,18 @@ export class FulfillmentRolesService {
         (EXISTS(SELECT 1 FROM order_items oi WHERE oi.variant_id=v.id) OR
          EXISTS(SELECT 1 FROM inventory_items i WHERE i.variant_id=v.id AND
           (COALESCE(i.native_on_hand,0)>0 OR COALESCE(i.native_reserved_quantity,0)>0)))) AS locked`, [id])).rows[0]!.locked;
-    return { partners, stockOwnerLocked: locked, settings: partnerRole(roles)
+    return { partners, stockOwnerLocked: locked, modelConfigured: !!(await shopCheckoutProfile(db))?.store_model,
+      modelSource: roles?.inherited_model_version ? "INHERITED" : roles ? "OVERRIDE" : "EXISTING",
+      settings: partnerRole(roles)
       ? { version: roles.version, stockOwner: "PARTNER" as const, partnerId: roles.stock_owner_partner_id,
         fulfiller: roles.fulfiller_is_partner ? "PARTNER" as const : "SHOP" as const,
         paymentRecipient: roles.payment_recipient_is_partner ? "PARTNER" as const : "SHOP" as const,
         shopShareUnitMinor: roles.shop_share_unit_minor }
-      : { version: roles?.version ?? 0, stockOwner: "SHOP" as const } };
+      : { version: roles?.version ?? 0, stockOwner: "SHOP" as const,
+        ...(roles?.model_pricing && roles.shop_share_unit_minor !== null ? { settlement: {
+          paymentRecipient: roles.payment_recipient_is_partner ? "PARTNER" as const : "SHOP" as const,
+          shopShareUnitMinor: roles.shop_share_unit_minor,
+        } } : {}) } };
   }
 
   async set(id: string, input: ProductFulfillmentInput) {
@@ -115,14 +149,15 @@ export class FulfillmentRolesService {
       await lockShopSettings(client, true);
       await client.query("SELECT pg_advisory_xact_lock_shared(1463899203,2)");
       const partner = input.stockOwner === "PARTNER" ? input : null;
-      if (partner) {
-        const profile = await shopCheckoutProfile(client);
+      const settlement = input.stockOwner === "SHOP" ? input.settlement : undefined;
+      const profile = await shopCheckoutProfile(client);
+      if (settlement && !profile?.store_model?.scheme) throw new FulfillmentRoleError("PARTNER_FULFILLMENT_UNAVAILABLE");
+      if (partner || settlement) {
         if (!profile || profile.currency !== "BYN" || !profile.partners_enabled
           || !(await client.query("SELECT 1 FROM inventory_authority")).rowCount)
           throw new FulfillmentRoleError("PARTNER_FULFILLMENT_UNAVAILABLE");
-        const active = await client.query(`SELECT p.id FROM partners p JOIN users u ON u.id=p.user_id
-          WHERE p.id=$1 AND p.status='ACTIVE' AND NOT u.is_blocked FOR SHARE OF p`, [partner.partnerId]);
-        if (!active.rowCount) throw new FulfillmentRoleError("PARTNER_UNAVAILABLE");
+        if (partner && !(await activePartner(client, partner.partnerId)).rowCount)
+          throw new FulfillmentRoleError("PARTNER_UNAVAILABLE");
       }
       await client.query("SELECT id FROM products WHERE id=$1 FOR UPDATE", [id]);
       const current = await this.get(id, client);
@@ -130,15 +165,18 @@ export class FulfillmentRolesService {
       const existingOwner = current.settings.stockOwner === "PARTNER" ? current.settings.partnerId : null;
       if (current.stockOwnerLocked && existingOwner !== (partner?.partnerId ?? null))
         throw new FulfillmentRoleError("STOCK_OWNER_LOCKED");
-      if (partner && (await client.query(`SELECT 1 FROM product_variants WHERE product_id=$1 AND status<>'ARCHIVED' AND price_minor<$2`,
-        [id, partner.shopShareUnitMinor])).rowCount) throw new FulfillmentRoleError("SHARE_EXCEEDS_PRICE");
+      const share = partner?.shopShareUnitMinor ?? settlement?.shopShareUnitMinor ?? null;
+      if (share !== null && (await client.query(`SELECT 1 FROM product_variants WHERE product_id=$1 AND status<>'ARCHIVED' AND price_minor<$2`,
+        [id, share])).rowCount) throw new FulfillmentRoleError("SHARE_EXCEEDS_PRICE");
       await client.query(`INSERT INTO product_fulfillment_roles (product_id,version,stock_owner_partner_id,
-        fulfiller_is_partner,payment_recipient_is_partner,shop_share_unit_minor) VALUES ($1,$2,$3,$4,$5,$6)
+        fulfiller_is_partner,payment_recipient_is_partner,shop_share_unit_minor,model_pricing) VALUES ($1,$2,$3,$4,$5,$6,$7)
         ON CONFLICT (product_id) DO UPDATE SET version=EXCLUDED.version, stock_owner_partner_id=EXCLUDED.stock_owner_partner_id,
           fulfiller_is_partner=EXCLUDED.fulfiller_is_partner, payment_recipient_is_partner=EXCLUDED.payment_recipient_is_partner,
-          shop_share_unit_minor=EXCLUDED.shop_share_unit_minor`,
-      [id, input.version+1, partner?.partnerId ?? null, partner?.fulfiller === "PARTNER", partner?.paymentRecipient === "PARTNER",
-        partner?.shopShareUnitMinor ?? null]);
+          shop_share_unit_minor=EXCLUDED.shop_share_unit_minor, model_pricing=EXCLUDED.model_pricing,
+          inherited_model_version=NULL`,
+      [id, input.version+1, partner?.partnerId ?? null, partner?.fulfiller === "PARTNER",
+        (partner?.paymentRecipient ?? settlement?.paymentRecipient) === "PARTNER",
+        share, !!settlement || (!!partner && !!profile?.store_model?.scheme)]);
       return this.get(id, client);
     });
   }

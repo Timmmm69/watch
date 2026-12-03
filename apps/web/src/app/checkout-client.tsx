@@ -215,6 +215,8 @@ export function CheckoutScreen({ csrfToken, shop }: { csrfToken: string; shop?: 
       {error && <p role="alert" className="my-4 text-danger">{error}</p>}
       <button type="button" disabled={pending} onClick={() => void refresh()} className="min-h-11 underline disabled:opacity-40">Обновить данные заказа</button>
       {!cart && <div aria-label="Загрузка заказа" className="my-5 h-36 animate-pulse rounded-xl bg-surface" />}
+      {cart?.purchaseContext?.channel === "DIRECT" && cart.purchaseContext.available === false &&
+        <p role="alert" className="app-panel my-4">Магазин отключил прямые заказы. Откройте действующую ссылку продавца.</p>}
       {cart?.purchaseContext?.channel === "REFERRAL" && <p className="app-panel my-4">{cart.purchaseContext.available === false ? <>Ссылка партнёра больше недоступна. Вернитесь в корзину и выберите обычную покупку.</> : <>Покупка по ссылке партнёра{cart.purchaseContext.partnerDisplayName ? ` ${cart.purchaseContext.partnerDisplayName}` : ""}. Розничная цена для вас не меняется.</>}</p>}
       {cart?.pendingReferral && <p className="app-panel my-4">Сейчас выбрана обычная покупка. Открытая ссылка партнёра не применяется к этому заказу.</p>}
       {cart && <CartFulfillmentSummary cart={cart} />}

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { fulfillmentRolesAvailable, partnerRole, readProductFulfillmentRoles } from "../shop/fulfillment-roles.js";
-import { lockShopSettings, shopCheckoutProfile } from "../shop/settings.js";
+import { cartFulfillment, fulfillmentRolesAvailable, insertPartnerOrderRoles, partnerRole, readProductFulfillmentRoles } from "../shop/fulfillment-roles.js";
+import { lockShopSettings, shopChannels, shopCheckoutProfile } from "../shop/settings.js";
 import { currentPartnerRules } from "../shop/partner-rules.js";
 import type { LegalDocumentRef, LegalDocumentType } from "@watch/config";
 import { dropshipCheckoutRequestSchema, MAX_ORDER_TOTAL_MINOR, type DropshipCheckoutOrder } from "@watch/contracts";
@@ -68,11 +68,12 @@ export class DropshipCheckoutService {
         if (existing.request_fingerprint !== fingerprint) throw new CheckoutError("IDEMPOTENCY_CONFLICT");
         return { order: await this.project(client, existing), created: false };
       }
-      if (this.configurableShop) {
-        const profile = await shopCheckoutProfile(client);
-        if (profile?.partners_enabled === false) throw new CheckoutError("PARTNER_REQUIRED");
-        if (profile?.fulfillment === "PICKUP") throw new CheckoutError("DELIVERY_UNAVAILABLE");
+      const profile = this.configurableShop ? await shopCheckoutProfile(client) : undefined;
+      if (!shopChannels(profile).PARTNER) {
+        if (!profile?.store_model) throw new CheckoutError("PARTNER_REQUIRED");
+        throw new CheckoutError("CART_CHANGED", { reason: "PARTNER_UNAVAILABLE" });
       }
+      if (profile?.fulfillment === "PICKUP") throw new CheckoutError("DELIVERY_UNAVAILABLE");
       if (!(await client.query("SELECT 1 FROM inventory_authority WHERE mode='native'")).rowCount) throw new CheckoutError("INVENTORY_UNKNOWN");
       const now = (await client.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now;
       const terms = await this.document(client, "PARTNER_TERMS", request.partnerTermsDocumentId, now);
@@ -86,13 +87,24 @@ export class DropshipCheckoutService {
         v.currency,v.status,p.status AS product_status,p.title,p.supplier_id,s.status AS supplier_status
         FROM product_variants v JOIN products p ON p.id=v.product_id JOIN suppliers s ON s.id=p.supplier_id
         WHERE v.id=ANY($1::uuid[]) ORDER BY v.id`, [ids])).rows;
+      const roles = this.configurableShop && await fulfillmentRolesAvailable(client)
+        ? await readProductFulfillmentRoles(client, commercial.map(row => row.product_id)) : new Map();
+      for (const [i, row] of commercial.entries()) {
+        const role = roles.get(row.product_id);
+        if (partnerRole(role) && (!role.model_pricing || role.stock_owner_partner_id !== partner.id))
+          throw new CheckoutError("CART_CHANGED", { reason: "USE_RETAIL_FOR_PARTNER_STOCK" });
+        const expected = request.items[i]!.roleVersion;
+        if ((role?.model_pricing || expected !== undefined) && expected !== role?.version)
+          throw new CheckoutError("CART_CHANGED", { reason: "OFFER_CHANGED" });
+        if (role?.model_pricing) row.dropship_price_minor = role.shop_share_unit_minor;
+      }
       if (commercial.length !== ids.length || commercial.some((row) => row.status !== "ACTIVE" || row.product_status !== "ACTIVE"
         || row.supplier_status !== "ACTIVE" || row.dropship_price_minor === null)) throw new CheckoutError("CART_CHANGED", { reason: "ITEM_UNAVAILABLE" });
-      if (this.configurableShop && await fulfillmentRolesAvailable(client)) {
-        const roles = await readProductFulfillmentRoles(client, commercial.map(row => row.product_id));
-        if ([...roles.values()].some(partnerRole))
-          throw new CheckoutError("CART_CHANGED", { reason: "USE_RETAIL_FOR_PARTNER_STOCK" });
-      }
+      const fulfillment = cartFulfillment(commercial.map((row, i) => ({ variantId: row.id, productId: row.product_id,
+        priceMinor: request.items[i]!.customerUnitPriceMinor })), roles, true, partner.id);
+      if (fulfillment.issue === "SEPARATE_ORDERS") throw new CheckoutError("CART_CHANGED", { reason: fulfillment.issue });
+      const role = roles.get(commercial[0]!.product_id);
+      const settles = !!role?.model_pricing;
       if (commercial.some((row) => row.currency !== this.currency) || new Set(commercial.map((row) => row.supplier_id)).size !== 1)
         throw new CheckoutError("INTERNAL_INVARIANT_VIOLATION");
       if (commercial.some((row, i) => row.dropship_price_minor !== request.items[i]!.expectedDropshipPriceMinor)) {
@@ -123,13 +135,14 @@ export class DropshipCheckoutService {
           const row = (await client.query<OrderRow>(`INSERT INTO orders(id,public_number,supplier_id,origin,economic_regime,
             creator_user_id,partner_id_snapshot,partner_terms_document_id,privacy_document_id,privacy_acknowledged_at,
             commission_eligible_snapshot,currency,subtotal_minor,total_minor,idempotency_key,request_fingerprint,created_at,updated_at${holdDays === undefined ? "" : ",partner_hold_days_snapshot"})
-            VALUES($1,$2,$3,'DROPSHIPPER','DROPSHIP_MARKUP',$4,$5,$6,$7,$8,true,$9,$10,$10,$11,$12,$8,$8${holdDays === undefined ? "" : ",$13"}) RETURNING *`,
-          [id, publicNumber, commercial[0]!.supplier_id, userId, partner.id, terms, privacy, now, this.currency, Number(total), key, fingerprint,
+            VALUES($1,$2,$3,'DROPSHIPPER','DROPSHIP_MARKUP',$4,$5,$6,$7,$8,$13,$9,$10,$10,$11,$12,$8,$8${holdDays === undefined ? "" : ",$14"}) RETURNING *`,
+          [id, publicNumber, commercial[0]!.supplier_id, userId, partner.id, terms, privacy, now, this.currency, Number(total), key, fingerprint, !settles,
             ...(holdDays === undefined ? [] : [holdDays])])).rows[0]!;
           await client.query("RELEASE SAVEPOINT order_number_insert");
           return row;
         } catch (error) { await client.query("ROLLBACK TO SAVEPOINT order_number_insert"); throw error; }
       });
+      if (settles) await insertPartnerOrderRoles(client, id, partner.id, role);
       await client.query(`INSERT INTO order_fulfillment_details(order_id,recipient_name,phone,address,comment,created_at,updated_at)
         VALUES($1,$2,$3,$4,$5,$6,$6)`, [id, request.recipientName, request.phone, request.address, request.comment, now]);
       for (const [i, row] of commercial.entries()) {
@@ -137,14 +150,17 @@ export class DropshipCheckoutService {
         const cost = allocateCost(stock.native_free_value_minor, stock.native_on_hand - stock.native_reserved_quantity, line.quantity);
         const markup = line.customerUnitPriceMinor - row.dropship_price_minor!;
         const rule = partnerRules?.snapshot(row.product_id, row.dropship_price_minor!);
-        const snapshot = rule?.rule.kind === "PARTNER_PRICE" ? rule : undefined;
+        const snapshot = !settles && rule?.rule.kind === "PARTNER_PRICE" ? rule : undefined;
+        const itemId = randomUUID();
         await client.query(`INSERT INTO order_items(id,order_id,variant_id,sku_snapshot,title_snapshot,attributes_snapshot,quantity,
           unit_price_minor,partner_commission_unit_snapshot_minor,line_total_minor,economic_regime,dropship_unit_price_minor,
           customer_unit_price_minor,allocated_procurement_cost_minor,remuneration_total_minor${snapshot ? ",partner_rule_snapshot" : ""})
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'DROPSHIP_MARKUP',$11,$8,$12,$13${snapshot ? ",$14" : ""})`,
-        [randomUUID(), id, row.id, row.sku, row.title, JSON.stringify(row.attributes), line.quantity, line.customerUnitPriceMinor,
+        [itemId, id, row.id, row.sku, row.title, JSON.stringify(row.attributes), line.quantity, line.customerUnitPriceMinor,
           markup, line.customerUnitPriceMinor * line.quantity, row.dropship_price_minor, cost, markup * line.quantity,
           ...(snapshot ? [snapshot] : [])]);
+        if (settles) await client.query("INSERT INTO order_item_shop_shares (order_item_id,unit_minor) VALUES ($1,$2)",
+          [itemId, row.dropship_price_minor]);
         await this.inventory.reserve(client, { actorUserId: userId, operationKey: `order:${id}:reserve:${row.id}`,
           reason: "Dropshipper checkout", occurredAt: now }, stock, id, line.quantity);
       }
@@ -153,7 +169,7 @@ export class DropshipCheckoutService {
         VALUES($1,$2,'order.dropship.created','Order',$3,$4)`, [randomUUID(), userId, id, { partnerId: partner.id }]);
       await client.query(`INSERT INTO events(id,type,aggregate_type,aggregate_id,dedupe_key,payload,created_at)
         VALUES($1,'ORDER_CREATED','Order',$2,$3,$4,$5)`, [randomUUID(), id, `order:${id}:created`,
-        { v: 1, orderId: id, publicNumber: order.public_number, partnerIdSnapshot: partner.id, commissionEligibleSnapshot: true }, now]);
+        { v: 1, orderId: id, publicNumber: order.public_number, partnerIdSnapshot: partner.id, commissionEligibleSnapshot: !settles }, now]);
       return { order: await this.project(client, order), created: true };
     });
   }

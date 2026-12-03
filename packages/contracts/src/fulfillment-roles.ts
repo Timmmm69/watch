@@ -1,7 +1,12 @@
 import { z } from "zod";
 
 export const productFulfillmentInputSchema = z.discriminatedUnion("stockOwner", [
-  z.object({ version: z.number().int().nonnegative(), stockOwner: z.literal("SHOP") }).strict(),
+  z.object({ version: z.number().int().nonnegative(), stockOwner: z.literal("SHOP"),
+    settlement: z.object({
+      paymentRecipient: z.enum(["SHOP", "PARTNER"]),
+      shopShareUnitMinor: z.number().int().min(0).max(2_000_000_000),
+    }).strict().optional(),
+  }).strict(),
   z.object({
     version: z.number().int().nonnegative(),
     stockOwner: z.literal("PARTNER"),

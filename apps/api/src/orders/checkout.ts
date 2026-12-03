@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { lockShopSettings, shopCheckoutProfile } from "../shop/settings.js";
+import { lockShopSettings, shopChannels, shopCheckoutProfile } from "../shop/settings.js";
 import { cartOffer } from "../shop/partner-rules.js";
-import { cartFulfillment, fulfillmentRolesAvailable, insertPartnerOrderRoles, partnerRole,
+import { cartFulfillment, fulfillmentRolesAvailable, insertPartnerOrderRoles, modelReferralReward, modelSettlement, partnerRole,
   readProductFulfillmentRoles, type ProductRole } from "../shop/fulfillment-roles.js";
 import type { LegalDocumentRef, LegalDocumentType } from "@watch/config";
 import { checkoutRequestSchema, MAX_CART_LINES, MAX_ORDER_TOTAL_MINOR, type CheckoutRequest, type CheckoutOrder, type PickupPoint } from "@watch/contracts";
@@ -117,9 +117,12 @@ export class CheckoutService {
         : (await client.query<{ id: string; purchase_channel?: "DIRECT" | "REFERRAL"; attribution_touch_id?: string | null; attribution_expires_at?: Date | null }>("SELECT id FROM carts WHERE buyer_user_id = $1 FOR UPDATE", [buyerId])).rows[0];
       if (!cart) throw new CheckoutError("CART_EMPTY");
       const currency = profile?.currency ?? this.currency;
-      if (cart.purchase_channel === "REFERRAL" && profile?.partners_enabled === false) {
+      const channels = shopChannels(profile);
+      if (cart.purchase_channel === "REFERRAL" && !channels.REFERRAL) {
         throw new CheckoutError("CART_CHANGED", { reason: "REFERRAL_UNAVAILABLE" });
       }
+      if (cart.purchase_channel !== "REFERRAL" && !channels.DIRECT)
+        throw new CheckoutError("CART_CHANGED", { reason: "DIRECT_UNAVAILABLE" });
       const touch = contextAwareNative && cart.purchase_channel === "REFERRAL" && cart.attribution_touch_id && cart.attribution_expires_at && cart.attribution_expires_at > now
         ? (await client.query<{ id: string; partner_id: string }>(`SELECT t.id,t.partner_id FROM attribution_touches t JOIN referral_links l ON l.id=t.referral_link_id
             WHERE t.id=$1 AND t.buyer_user_id=$2 AND t.expires_at>$3 AND l.status='ACTIVE'`, [cart.attribution_touch_id,buyerId,now])).rows[0]
@@ -161,12 +164,13 @@ export class CheckoutService {
       if (contextAwareNative && cart.purchase_channel === "REFERRAL" && !eligible) {
         throw new CheckoutError("CART_CHANGED", { reason: "REFERRAL_UNAVAILABLE" });
       }
+      const referrer = eligible ? touch!.partner_id : null;
       await client.query("SELECT id FROM products WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE", [products]);
       await client.query("SELECT id FROM product_variants WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE", [ids]);
       const commercial = (await client.query<CommercialRow>(`SELECT v.*, p.status AS product_status, p.title, p.supplier_id
         FROM product_variants v JOIN products p ON p.id = v.product_id WHERE v.id = ANY($1::uuid[]) ORDER BY v.id`, [ids])).rows;
       const fulfillment = cartFulfillment(commercial.map(row => ({ variantId: row.id, productId: row.product_id, priceMinor: row.price_minor })),
-        roles, profile?.partners_enabled !== false);
+        roles, profile?.partners_enabled !== false, referrer);
       if (fulfillment.issue)
         throw new CheckoutError("CART_CHANGED", { reason: fulfillment.issue, groups: fulfillment.groups });
       const stocks = native ? await inventoryService.lockStock(client, ids) : new Map<string, NativeStock>();
@@ -201,10 +205,12 @@ export class CheckoutService {
       const offer = quoteEnabled ? await cartOffer(client, currency, touch?.id ?? null, commercial.map((row, index) => ({
         variantId: row.id, productId: row.product_id, priceMinor: row.price_minor, quantity: lines[index]!.quantity,
         legacyCommissionMinor: row.partner_commission_unit_minor, acceptedOffer: lines[index]!.accepted_offer ?? null,
-        roleVersion: partnerRole(roles.get(row.product_id)) ? roles.get(row.product_id)?.version : undefined,
+        roleVersion: roles.get(row.product_id)?.version,
+        useSettlement: modelReferralReward(roles.get(row.product_id), referrer, row.price_minor) !== null,
       }))) : undefined;
       const role = roles.get(commercial[0]!.product_id);
-      if (offer && (offer.confirmationRequired || ((request.offerToken || partnerRole(role)) && request.offerToken !== offer.token))) {
+      const settles = role && (partnerRole(role) || modelSettlement(role, referrer));
+      if (offer && (offer.confirmationRequired || ((request.offerToken || settles) && request.offerToken !== offer.token))) {
         throw new CheckoutError("CART_CHANGED", { reason: "OFFER_CHANGED" });
       }
       const quoted = new Map(offer?.lines.map(line => [line.variantId, line]));
@@ -212,7 +218,7 @@ export class CheckoutService {
         ?? (contextAwareNative && !eligible ? 0 : row.partner_commission_unit_minor));
       const incompatible = commercial.filter((row, index) => quoted.get(row.id)?.snapshot
         && row.supplier_settlement_unit_minor !== null && row.supplier_settlement_unit_minor + commissionUnits[index]! > row.price_minor);
-      if (partnerRole(role)) for (const [index, row] of commercial.entries()) {
+      if (settles) for (const [index, row] of commercial.entries()) {
         const share = roles.get(row.product_id)!.shop_share_unit_minor!;
         if ((row.supplier_settlement_unit_minor ?? 0) > 0 || commissionUnits[index]! > share) incompatible.push(row);
       }
@@ -254,7 +260,7 @@ export class CheckoutService {
           return row;
         } catch (error) { await client.query("ROLLBACK TO SAVEPOINT order_number_insert"); throw error; }
       });
-      if (partnerRole(role)) await insertPartnerOrderRoles(client, id, touch?.partner_id ?? null, role);
+      if (settles) await insertPartnerOrderRoles(client, id, touch?.partner_id ?? null, role);
       await client.query(`INSERT INTO order_fulfillment_details (order_id, recipient_name, phone, address, comment, created_at, updated_at)
         VALUES ($1,$2,$3,$4,$5,$6,$6)`, [id, request.recipientName, request.phone, "address" in request ? request.address : null, request.comment, now]);
       for (const [index, row] of commercial.entries()) {
@@ -266,7 +272,7 @@ export class CheckoutService {
           lines[index]!.quantity, row.price_minor, commissionUnits[index], row.supplier_settlement_unit_minor, totals[index], ...(native ? [allocateCost(stocks.get(row.id)!.native_free_value_minor,
             stocks.get(row.id)!.native_on_hand - stocks.get(row.id)!.native_reserved_quantity, lines[index]!.quantity)] : []),
           ...(snapshot ? [snapshot] : [])]);
-        if (partnerRole(role)) await client.query("INSERT INTO order_item_shop_shares (order_item_id,unit_minor) VALUES ($1,$2)",
+        if (settles) await client.query("INSERT INTO order_item_shop_shares (order_item_id,unit_minor) VALUES ($1,$2)",
           [itemId, roles.get(row.product_id)!.shop_share_unit_minor]);
         if (native) await inventoryService.reserve(client, { actorUserId: buyerId, operationKey: `order:${id}:reserve`,
           reason: "Buyer checkout", occurredAt: now }, stocks.get(row.id)!, id, lines[index]!.quantity);

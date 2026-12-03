@@ -22,7 +22,8 @@ import {
   NativeInventoryError,
 } from "../inventory/native.js";
 import { replayOperation, rememberOperation } from "./operations.js";
-import { lockShopSettings, shopCurrency, shopPartnersEnabled } from "../shop/settings.js";
+import { lockShopSettings, shopChannels, shopCheckoutProfile, shopCurrency } from "../shop/settings.js";
+import { readProductFulfillmentRoles } from "../shop/fulfillment-roles.js";
 
 /** One transaction over the existing catalog and native ledger. No parallel stock field. */
 export class OwnerCatalogService {
@@ -45,6 +46,7 @@ export class OwnerCatalogService {
       this.storage,
       actor,
       this.fixtureDirectory,
+      this.configurableShop,
     );
   }
   async create(actor: string, input: OwnerCreate) {
@@ -211,7 +213,9 @@ export class OwnerCatalogService {
     return inventoryTransaction(this.pool, async (client) => {
       if (this.configurableShop) await lockShopSettings(client);
       const currency = this.configurableShop ? await shopCurrency(client, this.currency) : this.currency;
-      const partners = !this.configurableShop || await shopPartnersEnabled(client);
+      const profile = this.configurableShop ? await shopCheckoutProfile(client) : undefined;
+      const role = profile?.store_model && (await readProductFulfillmentRoles(client, [id])).get(id);
+      const partners = shopChannels(profile).PARTNER && !(role && role.model_pricing);
       const catalog = new CatalogService(
         this.pool,
         this.currency,

@@ -40,7 +40,7 @@ const pool = createDatabasePool(runtimeConfig.DATABASE_URL);
 const adminTelegramIds = new Set(runtimeConfig.ADMIN_TELEGRAM_IDS);
 const ownerTelegramId = runtimeConfig.SHOP_OWNER_TELEGRAM_ID ?? (adminTelegramIds.size === 1 ? runtimeConfig.ADMIN_TELEGRAM_IDS[0] : undefined);
 const legalDocuments = new LegalDocuments(pool, currentLegalDocuments(runtimeConfig));
-const partnerService = new PartnerService(pool, legalDocuments);
+const partnerService = new PartnerService(pool, legalDocuments, true);
 const catalogService = new CatalogService(pool, runtimeConfig.PLATFORM_CURRENCY, undefined, runtimeConfig.INVENTORY_MAX_AGE_SECONDS, undefined, true, true, true);
 const inventoryService = new InventoryService(pool, undefined, runtimeConfig.INVENTORY_MAX_AGE_SECONDS);
 const inventoryOrchestrator = createConfiguredInventoryOrchestrator(pool, runtimeConfig);

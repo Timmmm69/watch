@@ -10,6 +10,7 @@ import {
 } from "../inventory/native.js";
 import { replayOperation, rememberOperation } from "./operations.js";
 import { demoCategories, demoWatches } from "./demo-data.js";
+import { lockShopSettings, shopCurrency } from "../shop/settings.js";
 
 /** Owner-triggered, once per shop. Never changes existing products, stock or financial records. */
 export async function addOwnerDemo(
@@ -18,6 +19,7 @@ export async function addOwnerDemo(
   storage: ObjectStorage,
   actor: string,
   fixtureDirectory: string,
+  configurableShop = false,
 ) {
   if (currency !== "BYN")
     throw new CatalogValidationError(
@@ -34,6 +36,11 @@ export async function addOwnerDemo(
   };
   try {
     return await inventoryTransaction(pool, async (client) => {
+      if (configurableShop) {
+        await lockShopSettings(client);
+        if ((await shopCurrency(client, currency)) !== "BYN")
+          throw new CatalogValidationError("Тестовые цены подготовлены в BYN.");
+      }
       const key = "owner-test-watches-v1",
         request = { version: 1 };
       // The once-per-shop key is shared by all admins; return it without making the second admin the original actor.
@@ -65,6 +72,8 @@ export async function addOwnerDemo(
           undefined,
           client,
           true,
+          true,
+          configurableShop,
         ),
         assets = new AssetService(pool, tracked, client);
       const op = {

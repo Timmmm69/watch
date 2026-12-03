@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { storeModelSchema, type StoreAccess } from "./store-model.js";
 
 export const pickupPointSchema = z.object({
   id: z.string().uuid().transform((id) => id.toLowerCase()),
@@ -24,6 +25,7 @@ export const shopSettingsInputSchema = z.object({
   fulfillment: z.enum(["DELIVERY", "PICKUP", "BOTH"]),
   pickupPoints: pickupPointsSchema.optional(),
   partnersEnabled: z.boolean(),
+  storeModel: storeModelSchema.optional(),
 }).strict();
 
 export type ShopSettingsInput = z.infer<typeof shopSettingsInputSchema>;
@@ -31,8 +33,9 @@ export type ShopSettings = Omit<ShopSettingsInput, "currency"> & {
   currency: string;
   effectiveAt: string | null;
 };
-export type ShopPresentation = Omit<ShopSettings, "version" | "effectiveAt" | "pickupPoints"> & {
+export type ShopPresentation = Omit<ShopSettings, "version" | "effectiveAt" | "pickupPoints" | "storeModel"> & {
   pickupPoints?: PickupPoint[] | undefined;
+  storeModel?: StoreAccess;
 };
 
 export const shopPreviewInputSchema = z.object({

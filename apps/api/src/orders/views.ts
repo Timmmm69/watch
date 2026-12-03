@@ -1,4 +1,6 @@
 import type { Pool } from "pg";
+import { PartnerSettlementService } from "../finance/partner-settlement.js";
+import { fulfillmentRolesAvailable } from "../shop/fulfillment-roles.js";
 import {
   type BuyerOrderListQuery,
   type PartnerOrderListQuery,
@@ -208,9 +210,12 @@ export class OrderViewService {
     )).rows[0];
     if (!row) throw new OrderViewError("NOT_FOUND");
     const items = await this.loadItems(row.id);
+    const settlement = await fulfillmentRolesAvailable(this.pool)
+      ? await new PartnerSettlementService(this.pool).partnerOrderSummary(row.id, partnerId) : undefined;
     return {
       ...baseDetail(row, this.supportContact),
       economicRegime: row.economic_regime,
+      ...(settlement ? { settlement } : {}),
       // Historical referral partners never gain access to Buyer recipient PII.
       ...(row.origin === "DROPSHIPPER" && row.economic_regime === "DROPSHIP_MARKUP" ? { fulfillment: await this.fulfillmentDetail(row.id) } : {}),
       items: items.map((item) => ({

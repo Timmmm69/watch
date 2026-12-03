@@ -112,7 +112,7 @@ export class OwnerAnalyticsService {
       // Delivery dispatch and pickup handover both write a SHIPMENT movement.
       const lines = (await client.query<Line & { order_id: string }>(`SELECT i.*,i.unit_price_minor AS customer_unit_price_minor,
         COALESCE(s.unit_minor,i.unit_price_minor)-CASE WHEN o.commission_eligible_snapshot THEN i.partner_commission_unit_snapshot_minor ELSE 0 END AS dropship_unit_price_minor,
-        s.order_item_id IS NOT NULL AS partner_owned,
+        roles.stock_owner_partner_id IS NOT NULL AS partner_owned,
         COALESCE((SELECT sum(ri.quantity) FROM return_items ri JOIN returns r ON r.id=ri.return_id
           WHERE ri.order_item_id=i.id AND r.status='COMPLETED'),0)::text AS returned,
         COALESCE(m.inspected,0)::text AS inspected,COALESCE(m.recovered,0)::text AS recovered,
@@ -123,6 +123,7 @@ export class OwnerAnalyticsService {
         LEFT JOIN inventory_reservations reservation ON reservation.order_id=i.order_id AND reservation.variant_id=i.variant_id
         LEFT JOIN inventory_movements shipment ON shipment.reservation_id=reservation.id AND shipment.kind='SHIPMENT'
         LEFT JOIN order_item_shop_shares s ON s.order_item_id=i.id
+        LEFT JOIN order_role_snapshots roles ON roles.order_id=o.id
         LEFT JOIN LATERAL(SELECT sum(m.quantity) AS inspected,sum(m.saleable_cost_minor) AS recovered,
           bool_or(m.saleable_quantity>0 AND m.saleable_cost_minor IS NULL) AS unknown
           FROM inventory_movements m JOIN return_items ri ON ri.id=m.return_item_id

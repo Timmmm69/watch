@@ -125,7 +125,7 @@ export function AdminPartnerRules({ csrfToken, timezone, productId }: {
     {shop && <form className="space-y-3" onSubmit={save} onChange={() => setNotice("")}>
       <p className="text-sm text-muted">{productId
         ? `Исключение на товаре действует первым. Правило магазина: ${shop.rule ? partnerRuleLabel(shop.rule, currency) : "сумма из карточки варианта"}.`
-        : "Общее правило применяется ко всем товарам без исключения. Исключение можно задать в карточке товара."}</p>
+        : "Общее правило действует для заказов с комиссией. Индивидуальную комиссию и схему взаиморасчёта можно проверить в карточке товара."}</p>
       {effectiveAt && <p className="text-sm text-muted">Версия {version}. Для заказов с {new Date(effectiveAt).toLocaleString("ru-BY", { timeZone: timezone })}.</p>}
       <fieldset disabled={pending} className="min-w-0 space-y-3">
         <Field label={productId ? "Правило товара" : "Общее правило магазина"}>
