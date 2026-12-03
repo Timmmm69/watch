@@ -79,6 +79,35 @@ test("partner workbench shows scoped data and submits actions on a narrow screen
   await expect(page.getByText("Осмотрено 1 из 1 шт.")).toBeVisible();
 });
 
+test("partner can reject only a requested return after entering a reason", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/v1/auth/session", (route) => route.fulfill({ json: { csrfToken: "fixture" } }));
+  const current = overview();
+  const requested = { id: returnId, status: "REQUESTED",
+    items: [{ id: "return-line-1", orderItemId: "line-1", title: "Часы", quantity: 1, inspectedQuantity: 0 }] };
+  const completed = { ...requested, id: "00000000-0000-4000-8000-000000000403", status: "COMPLETED" };
+  current.orders[0].returns = [requested, completed];
+  await page.route("**/api/v1/partner/fulfillment", (route) => route.fulfill({ json: current }));
+  await page.route(`**/api/v1/partner/fulfillment/returns/${returnId}/reject`, async (route) => {
+    expect(route.request().headers()["x-csrf-token"]).toBe("fixture");
+    expect(route.request().postDataJSON()).toEqual({ reason: "Покупатель отозвал заявку" });
+    requested.status = "REJECTED";
+    await route.fulfill({ json: { id: returnId, status: requested.status } });
+  });
+
+  await page.goto("/partner/fulfillment");
+  const pendingReturn = page.getByRole("region", { name: `Возврат ${returnId}` });
+  await page.getByRole("button", { name: "Отклонить возврат" }).click();
+  const form = pendingReturn.getByRole("form", { name: `Отклонение возврата ${returnId}` });
+  const confirm = form.getByRole("button", { name: "Подтвердить отклонение" });
+  await expect(confirm).toBeDisabled();
+  await form.getByRole("textbox", { name: "Причина отклонения" }).fill("  Покупатель отозвал заявку  ");
+  await confirm.click();
+  await expect(pendingReturn).toContainText("Возврат · Отклонён");
+  await expect(page.getByRole("button", { name: "Отклонить возврат" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: `Возврат ${completed.id}` })).toContainText("Возврат · Завершён");
+});
+
 test("partner workbench hides contacts absent from server projection", async ({ page }) => {
   await page.route("**/api/v1/auth/session", (route) => route.fulfill({ json: { csrfToken: "fixture" } }));
   const scoped = overview(); scoped.orders[0].contact = undefined;

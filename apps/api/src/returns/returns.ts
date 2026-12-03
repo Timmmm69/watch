@@ -226,14 +226,14 @@ export class AdminReturnService {
     return await this.detail(id);
   }
 
-  async reject(id: string, actorUserId: string, requestId?: string) {
+  async reject(id: string, actorUserId: string, requestId?: string, partnerRejection?: { reason: string }) {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
       const identity = (await client.query(`SELECT r.order_id,o.partner_id_snapshot FROM returns r
         JOIN orders o ON o.id=r.order_id WHERE r.id=$1`, [id])).rows[0];
       if (!identity) throw new ReturnError("NOT_FOUND");
-      await this.authorizeReceiver(client, identity.order_id, actorUserId, false);
+      await this.authorizeReceiver(client, identity.order_id, actorUserId, partnerRejection !== undefined);
       if (identity.partner_id_snapshot) await client.query("SELECT id FROM partners WHERE id=$1 FOR UPDATE", [identity.partner_id_snapshot]);
       await client.query("SELECT id FROM orders WHERE id=$1 FOR UPDATE", [identity.order_id]);
       await client.query("SELECT id FROM order_items WHERE order_id=$1 ORDER BY id FOR UPDATE", [identity.order_id]);
@@ -245,13 +245,15 @@ export class AdminReturnService {
       }
       if (row.status !== "REQUESTED") throw new ReturnError("RETURN_NOT_ALLOWED");
       const now = new Date();
-      await client.query("UPDATE returns SET status='REJECTED',updated_at=$2 WHERE id=$1", [id, now]);
+      await client.query("UPDATE returns SET status='REJECTED',updated_at=$2,note=COALESCE($3,note) WHERE id=$1",
+        [id, now, partnerRejection?.reason ?? null]);
       // The original delivery date/eligible_at never changes. Only affected
       // commissions become unblocked; any other requested Return still gates them.
       await releaseUnaffectedCommissions(client, identity.order_id, now);
       await client.query(`INSERT INTO audit_logs (id,actor_user_id,action,entity_type,entity_id,request_id,metadata,created_at)
-        VALUES ($1,$2,'admin.return.reject','Return',$3,$4,$5,$6)`,
-      [randomUUID(), actorUserId, id, requestId ?? null, JSON.stringify({ orderId: row.order_id }), now]);
+        VALUES ($1,$2,$3,'Return',$4,$5,$6,$7)`,
+      [randomUUID(), actorUserId, partnerRejection ? "partner.return.reject" : "admin.return.reject",
+        id, requestId ?? null, JSON.stringify({ orderId: row.order_id }), now]);
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");

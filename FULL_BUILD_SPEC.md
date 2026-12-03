@@ -1216,6 +1216,7 @@ This matrix is authoritative for endpoints that earlier sections describe narrat
 | GET `/admin/returns/:id` | Admin | UUID | Return detail | none | NOT_FOUND |
 | POST `/admin/returns/:id/complete` | Admin | optional note | COMPLETED Return | Partner→Order→OrderItems→Commissions→Return; reversal once, Event/Audit; repeat = current | RETURN_QUANTITY_EXCEEDED, INTERNAL_INVARIANT_VIOLATION |
 | POST `/admin/returns/:id/reject` | Admin | optional note | REJECTED Return | REQUESTED only; Order/item/Commission locks as needed, tx + Audit; repeat=current; expired hold permits affected release without restart | RETURN_NOT_ALLOWED |
+| POST `/partner/fulfillment/returns/:id/reject` | Partner assigned as return receiver in the Order snapshot | required reason | Return id + REJECTED status | REQUESTED only; saves reason and audit in the same transaction; repeat=current; existing holds and other requested Returns still gate commission release | NOT_FOUND, VALIDATION_ERROR, RETURN_NOT_ALLOWED |
 | GET `/admin/payouts` | Admin | status/partner/page | payouts | none | - |
 | GET `/admin/payouts/:id` | Admin | UUID | payout + allocations | none | NOT_FOUND |
 | POST `/admin/payouts/:id/transition` | Admin | target PAID/REJECTED, note?, externalReference? | Payout | Partner→Payout locks; deterministic ledger; processed_by admin; Audit | PAYOUT_ALREADY_FINALIZED |

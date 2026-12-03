@@ -29,6 +29,7 @@ function errorText(response: Response, body: { error?: { code?: string } }) {
   if (response.status === 403) return "Действие недоступно для этого задания.";
   if (body.error?.code === "NOT_FOUND") return "Задание не найдено или уже передано другому исполнителю.";
   if (body.error?.code === "INVALID_ORDER_TRANSITION") return "Статус уже изменён. Обновите задания.";
+  if (body.error?.code === "RETURN_NOT_ALLOWED") return "Действие недоступно для этого возврата. Обновите задания.";
   if (body.error?.code === "RETURN_QUANTITY_EXCEEDED") return "Количество превышает доступное к возврату.";
   return "Не удалось сохранить действие. Обновите задания и повторите попытку.";
 }
@@ -53,6 +54,8 @@ export function PartnerFulfillmentScreen() {
   const [returnForm, setReturnForm] = useState<string | null>(null);
   const [returnReason, setReturnReason] = useState("");
   const [returnQuantities, setReturnQuantities] = useState<Record<string, number>>({});
+  const [rejectForm, setRejectForm] = useState<string | null>(null);
+  const [rejectionReason, setRejectionReason] = useState("");
   const [inspectForm, setInspectForm] = useState<string | null>(null);
   const [inspection, setInspection] = useState<Record<string, { quantity: number; saleableQuantity: number }>>({});
   const [inspectionReason, setInspectionReason] = useState("");
@@ -171,6 +174,20 @@ export function PartnerFulfillmentScreen() {
     finally { busy.current = false; setPending(""); }
   };
 
+  const rejectReturn = async (event: FormEvent<HTMLFormElement>, id: string) => {
+    event.preventDefault();
+    if (busy.current) return;
+    const reason = rejectionReason.trim();
+    if (!reason) { setError("Укажите причину отклонения."); return; }
+    busy.current = true; setPending(`${id}:reject`); setError("");
+    try {
+      await request(`/api/v1/partner/fulfillment/returns/${encodeURIComponent(id)}/reject`, { reason });
+      setRejectForm(null); setRejectionReason("");
+      await refresh();
+    } catch (cause) { setError((cause as Error).message); }
+    finally { busy.current = false; setPending(""); }
+  };
+
   return <main className="app-shell min-h-dvh bg-canvas text-ink"><div className="mx-auto max-w-4xl space-y-5">
     <Link className="inline-flex min-h-11 items-center underline" href="/partner">← Партнёрский кабинет</Link>
     <h1>Исполнение заказов</h1>
@@ -218,7 +235,27 @@ export function PartnerFulfillmentScreen() {
                 <label className="block">Результат осмотра<textarea className="mt-1 block w-full" required maxLength={1000} value={inspectionReason} onChange={(event) => setInspectionReason(event.target.value)} /></label>
                 <button className="app-button app-button-primary min-h-11 px-4" disabled={!!pending}>Сохранить осмотр</button>
               </form>}</>}
-            {item.status === "REQUESTED" && <button className="app-button min-h-11 px-4" disabled={!!pending} onClick={() => void completeReturn(item.id)}>{pending === `${item.id}:complete` ? "Сохранение…" : "Завершить возврат"}</button>}
+            {item.status === "REQUESTED" && (rejectForm === item.id
+              ? <form aria-label={`Отклонение возврата ${item.id}`} className="space-y-3" onSubmit={(event) => void rejectReturn(event, item.id)}>
+                <label className="block">Причина отклонения
+                  <textarea className="mt-1 block w-full" required maxLength={1000} disabled={!!pending}
+                    value={rejectionReason} onChange={(event) => setRejectionReason(event.target.value)} />
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <button className="app-button app-button-primary min-h-11 px-4" disabled={loading || !!pending || !rejectionReason.trim()}>
+                    {pending === `${item.id}:reject` ? "Сохранение…" : "Подтвердить отклонение"}
+                  </button>
+                  <button type="button" className="app-button min-h-11 px-4" disabled={!!pending} onClick={() => { setRejectForm(null); setError(""); }}>Назад</button>
+                </div>
+              </form>
+              : <div className="flex flex-wrap gap-2">
+                <button className="app-button min-h-11 px-4" disabled={loading || !!pending} onClick={() => void completeReturn(item.id)}>
+                  {pending === `${item.id}:complete` ? "Сохранение…" : "Завершить возврат"}
+                </button>
+                <button className="app-button min-h-11 px-4" disabled={loading || !!pending} onClick={() => {
+                  setRejectForm(item.id); setRejectionReason(""); setError("");
+                }}>Отклонить возврат</button>
+              </div>)}
           </section>; })}
         </li>)}</ul>}
       </section>
