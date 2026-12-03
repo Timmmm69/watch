@@ -24,7 +24,7 @@ const closedModel = (scheme: StoreScheme): StoreModel => ({ audience: "PARTNERS"
   referralOrders: false, directOrders: false, closedReferral: false, scheme });
 const cash = (kind: "RECEIPT" | "REFUND", amountMinor: number, holder: string | null, obligationId?: string) => ({
   kind, amountMinor, cashHolderPartnerId: holder, obligationId, operationKey: randomUUID(), confirmed: true,
-  reference: `TEST:${randomUUID()}`, occurredAt: new Date(Date.now() - 1000).toISOString(), reason: "TEST ONLY model",
+  reference: `TEST:MODEL:${kind}`, occurredAt: new Date(Date.now() - 1000).toISOString(), reason: "TEST ONLY model",
 });
 
 async function product(f: Fixture, quantity = 1) {
