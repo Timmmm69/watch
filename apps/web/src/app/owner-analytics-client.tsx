@@ -72,7 +72,7 @@ export function OwnerAnalyticsScreen({ dashboard=false, canConfigure, shop }: {
     const next=params(dates,timeZone,currency); if(next===query) void load();else setQuery(next);
   }
   const c=report?.cohort, fmt=(n:number|null)=>money(n,report?.currency??"BYN");
-  const coverage=(v:OwnerReport["cohort"]["contribution"])=> <>{fmt(v.fullMinor)}<br/><span className="text-xs text-slate-300">
+  const coverage=(v:OwnerReport["cohort"]["contribution"])=> <>{v.coveredOrders < v.closedOrders ? "Расчёт неполный" : fmt(v.fullMinor)}<br/><span className="text-xs text-slate-300">
     Покрытая часть: {fmt(v.coveredMinor)} · {v.coveredOrders}/{v.closedOrders} закрытых заказов</span></>;
   const settlement=(v:OwnerReport["obligations"])=> <>Ожидается {fmt(v.pendingMinor)}<br/>Доступно по журналу {fmt(v.availableMinor)}<br/>
     Заблокировано в заявках {fmt(v.lockedMinor)}<br/>Выплачено {fmt(v.paidMinor)}<br/>Долг {fmt(v.debtMinor)}
