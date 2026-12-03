@@ -109,19 +109,23 @@ export function PartnerFulfillmentScreen() {
 
   const createReturn = async (event: FormEvent<HTMLFormElement>, order: Order) => {
     event.preventDefault();
+    if (busy.current) return;
     const items = order.items.map((item) => ({ orderItemId: item.id, quantity: returnQuantities[item.id] ?? 0 })).filter((item) => item.quantity > 0);
-    if (!items.length || !returnReason.trim() || busy.current) {
+    if (!items.length || !returnReason.trim()) {
       setError(!returnReason.trim() ? "Укажите причину возврата." : "Выберите хотя бы один товар для возврата."); return;
     }
     busy.current = true; setPending(`${order.id}:return`); setError("");
     try {
       const payload = { reason: returnReason.trim(), items };
-      const fingerprint = JSON.stringify(payload);
+      const fingerprint = JSON.stringify([order.id, payload]);
       let operationKey = createReturnAttempts.current.get(fingerprint);
       if (!operationKey) { operationKey = crypto.randomUUID(); createReturnAttempts.current.set(fingerprint, operationKey); }
       await request(`/api/v1/partner/fulfillment/orders/${encodeURIComponent(order.id)}/returns`, payload, { "Idempotency-Key": operationKey });
+      createReturnAttempts.current.delete(fingerprint);
       setReturnForm(null); setReturnReason(""); setReturnQuantities({}); await refresh();
-    } catch (cause) { setError((cause as Error).message); }
+    } catch (cause) {
+      setError(cause instanceof FulfillmentRequestError ? cause.message : "Не удалось подтвердить регистрацию возврата. Повторите отправку.");
+    }
     finally { busy.current = false; setPending(""); }
   };
 

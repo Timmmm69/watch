@@ -79,6 +79,52 @@ test("partner workbench shows scoped data and submits actions on a narrow screen
   await expect(page.getByText("Осмотрено 1 из 1 шт.")).toBeVisible();
 });
 
+test("retries an unacknowledged return, then registers a new identical partial return", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/v1/auth/session", (route) => route.fulfill({ json: { csrfToken: "fixture" } }));
+  const current = overview();
+  const order = current.orders[0]!;
+  order.status = "DELIVERED";
+  order.allowedActions = [];
+  order.items[0]!.quantity = 2;
+  const keys: string[] = [];
+  const returnsByKey = new Map<string, string>();
+  await page.route("**/api/v1/partner/fulfillment", (route) => route.fulfill({ json: current }));
+  await page.route(`**/api/v1/partner/fulfillment/orders/${orderId}/returns`, async (route) => {
+    const key = route.request().headers()["idempotency-key"]!;
+    expect(key).toMatch(/^[0-9a-f-]{36}$/);
+    keys.push(key);
+    let id = returnsByKey.get(key);
+    if (!id) {
+      id = randomUUID();
+      returnsByKey.set(key, id);
+      order.returns.push({ id, status: "REQUESTED", items: [{ id: randomUUID(), orderItemId: "line-1", title: "Часы", quantity: 1, inspectedQuantity: 0 }] });
+    }
+    if (keys.length === 1) await route.abort();
+    else await route.fulfill({ json: { id, status: "REQUESTED" } });
+  });
+
+  await page.goto("/partner/fulfillment");
+  const form = page.getByRole("form", { name: "Возврат W-STAGE4" });
+  const submit = form.getByRole("button", { name: "Зарегистрировать возврат" });
+  const fill = async () => {
+    await page.getByRole("button", { name: "Принять возврат" }).click();
+    await form.getByRole("spinbutton").fill("1");
+    await form.getByRole("textbox", { name: "Причина" }).fill("Не подошло");
+  };
+  await fill();
+  await submit.click();
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("Не удалось");
+  await submit.click();
+  await expect(page.getByText("Возврат · Ожидает приёмки")).toHaveCount(1);
+  await fill();
+  await submit.click();
+  await expect(page.getByText("Возврат · Ожидает приёмки")).toHaveCount(2);
+  expect(keys).toHaveLength(3);
+  expect(keys[1]).toBe(keys[0]);
+  expect(keys[2]).not.toBe(keys[0]);
+});
+
 test("partner can reject only a requested return after entering a reason", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route("**/api/v1/auth/session", (route) => route.fulfill({ json: { csrfToken: "fixture" } }));

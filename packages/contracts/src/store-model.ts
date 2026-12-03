@@ -52,12 +52,12 @@ export function settlementAmount(customerMinor: number, shopMinor: number, cashM
 }
 
 export function previewStoreSettlement(scheme: StoreScheme) {
-  const customerMinor = 10_000;
-  const exampleShopMinor = 8_000;
+  const shopMinor = scheme.shopShareUnitMinor;
+  const customerMinor = Math.max(10_000, shopMinor);
   const partnerCollected = scheme.paymentRecipient === "PARTNER";
-  const transferMinor = settlementAmount(customerMinor, exampleShopMinor, customerMinor, partnerCollected);
+  const transferMinor = settlementAmount(customerMinor, shopMinor, customerMinor, partnerCollected);
   return {
-    customerMinor, shopMinor: exampleShopMinor, partnerProfitMinor: customerMinor - exampleShopMinor,
+    customerMinor, shopMinor, partnerProfitMinor: customerMinor - shopMinor,
     transferMinor, debtor: scheme.paymentRecipient, creditor: partnerCollected ? "SHOP" : "PARTNER",
     refundMinor: customerMinor, dueBeforeTransferMinor: settlementAmount(0, 0, customerMinor, partnerCollected),
     reverseAfterTransferMinor: transferMinor,

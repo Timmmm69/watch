@@ -22,6 +22,13 @@ for (const width of [1366, 390]) test(`owner configures a seller-paid closed sto
     await expect(preview).toContainText("Заработок продавца — 20 BYN");
     await expect(preview).toContainText("Долг между сторонами — 0 BYN");
     await expect(preview).toContainText("Поставщик должен вернуть 80 BYN продавцу");
+    const share = page.getByLabel("Доля поставщика за единицу нового товара, BYN");
+    await share.fill("125");
+    await expect(preview).toContainText("Пример заказа на 125 BYN при доле поставщика 125 BYN");
+    await expect(preview).toContainText("Заработок продавца — 0 BYN");
+    await share.fill("60");
+    await expect(preview).toContainText("Продавец получает от покупателя 100 BYN и перечисляет 60 BYN поставщику");
+    await expect(preview).toContainText("Поставщик должен вернуть 60 BYN продавцу");
     await expect(page.getByLabel("Принимать прямые розничные заказы")).toBeDisabled();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await page.screenshot({ path: testInfo.outputPath(`store-model-${width}.png`), fullPage: true });
@@ -31,8 +38,9 @@ for (const width of [1366, 390]) test(`owner configures a seller-paid closed sto
     await expect(page.getByLabel("Товар и отправка")).toHaveValue("SELLER");
     await expect(page.getByLabel("Аудитория")).toHaveValue("PARTNERS");
     await page.getByLabel("Товар и отправка").selectOption("SHOP");
-    await expect(preview).toContainText("Поставщик получает от покупателя 100 BYN и перечисляет 20 BYN продавцу");
-    await expect(preview).toContainText("Продавец должен вернуть 20 BYN поставщику");
+    await expect(share).toHaveValue("60");
+    await expect(preview).toContainText("Поставщик получает от покупателя 100 BYN и перечисляет 40 BYN продавцу");
+    await expect(preview).toContainText("Продавец должен вернуть 40 BYN поставщику");
     await page.getByLabel("Товар и отправка").selectOption("PARTNER");
     await expect(save).toBeDisabled();
     const partner = page.getByLabel("Партнёр, который хранит и отправляет товар");
