@@ -6,8 +6,9 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { PartnerEarnings } from "./earnings-client";
 import { orderStatuses } from "./order-status";
 import { ShopContact } from "./shop-contact";
-import { partnerInviteLaunchSchema, salesChannels, type PartnerAdmissionPage, type ShopPresentation, type StoreAccess } from "@watch/contracts";
+import { partnerInviteLaunchSchema, type PartnerAdmissionPage, type ShopPresentation, type StoreAccess } from "@watch/contracts";
 import { PartnerGuideCard, PartnerGuideHistory } from "./partner-guide";
+import { PartnerStart, partnerStartChannels } from "./partner-start";
 
 type Terms = { id: string; version: string; sha256: string; contentMarkdown: string; effectiveAt: string };
 type Partner = { id: string; status: "ACTIVE" | "BLOCKED" };
@@ -192,11 +193,13 @@ export function PartnerDashboard({ auth, onAccepted, partnersEnabled = true, acc
 }) {
   const router = useRouter();
   const [link, setLink] = useState(""), [error, setError] = useState(""), [pending, setPending] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [orders, setOrders] = useState<{ publicNumber: string; status: string; totalMinor: number; currency: string }[] | null>(null);
   const [ordersError, setOrdersError] = useState(false), [retry, setRetry] = useState(0);
   const blocked = auth.partner?.status === "BLOCKED";
   const reacceptRequired = auth.partnerTermsReacceptRequired || auth.partnerGuideReacceptRequired;
-  const channels = salesChannels(access, partnersEnabled);
+  const channels = partnerStartChannels(access, partnersEnabled, auth.shop?.fulfillment);
+  const canSell = !blocked && !reacceptRequired;
   useEffect(() => {
     if (!auth.partner) return;
     const controller = new AbortController(); setOrdersError(false);
@@ -207,8 +210,8 @@ export function PartnerDashboard({ auth, onAccepted, partnersEnabled = true, acc
     return () => controller.abort();
   }, [auth.partner?.id, retry]);
   const getLink = async () => {
-    if (pending || blocked || !channels.REFERRAL || reacceptRequired) return;
-    setPending(true); setError("");
+    if (pending || !canSell || !channels.REFERRAL) return;
+    setPending(true); setError(""); setCopied(false);
     try {
       const response = await fetch("/api/v1/partner/referral-links", { method: "POST", credentials: "same-origin", cache: "no-store",
         headers: { "content-type": "application/json", "x-csrf-token": auth.csrfToken }, body: JSON.stringify({ productId: null }) });
@@ -219,6 +222,13 @@ export function PartnerDashboard({ auth, onAccepted, partnersEnabled = true, acc
     } catch (cause) { setError((cause as Error).message); }
     finally { setPending(false); }
   };
+  const copyLink = async () => {
+    setCopied(false); setError("");
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+    } catch { setError("Не удалось скопировать. Скопируйте показанную ссылку вручную."); }
+  };
   return <main className="app-shell min-h-dvh bg-canvas text-ink"><div className="mx-auto max-w-4xl space-y-5">
     <h1>Партнёрский кабинет</h1>
     {!auth.partner ? <PartnerOnboarding auth={auth} onAccepted={onAccepted} inline /> : <>
@@ -226,28 +236,30 @@ export function PartnerDashboard({ auth, onAccepted, partnersEnabled = true, acc
       {partnersEnabled && !blocked && reacceptRequired && <><p role="alert">{auth.partnerTermsReacceptRequired
         ? "Для новых продаж и выплат примите текущие условия." : "Для новых продаж подтвердите памятку продавца."}</p>
         <PartnerOnboarding auth={auth} onAccepted={onAccepted} inline /></>}
+      {canSell && <PartnerStart channels={channels} gettingLink={pending} onGetLink={() => void getLink()} />}
+      {!blocked && !channels.PARTNER && !channels.REFERRAL && <p role="status">
+        Новые партнёрские продажи отключены. Заказы и начисления доступны в истории.
+      </p>}
+      {canSell && channels.REFERRAL && <>
+        {link && <section className="app-panel space-y-2" aria-label="Партнёрская ссылка">
+          <h2 className="text-lg font-bold">Ваша ссылка на магазин</h2>
+          <p className="select-all break-all" role="status">{link}</p>
+          <button type="button" className="app-button min-h-11" onClick={() => void copyLink()}>Скопировать ссылку</button>
+          {copied && <p role="status">Ссылка скопирована.</p>}
+        </section>}
+        {error && <p role="alert" className="text-warning">{error}</p>}
+      </>}
       <nav aria-label="Партнёрский кабинет" className="flex flex-wrap gap-5">
-         <Link href="/shop">Выбрать часы</Link><Link href="/partner/orders">Заказы</Link><Link href="/partner/fulfillment">Исполнение</Link><Link href="/partner/earnings">Доходы</Link><Link href="/partner/payouts">Выплаты</Link>
+        <Link href="/partner/orders">Заказы</Link><Link href="/partner/fulfillment">Исполнение</Link><Link href="/partner/earnings">Доходы</Link><Link href="/partner/payouts">Выплаты</Link>
       </nav>
       <ShopContact contact={auth.sellerContact ?? auth.supportContact} label="Поддержка партнёров" seller />
       {auth.partnerAdmissionEnabled && (!reacceptRequired || !partnersEnabled || blocked) && <Link className="underline" href="/partner/onboarding">Условия и история принятия</Link>}
-      {!blocked && !reacceptRequired && (channels.PARTNER || channels.REFERRAL) && <section className="app-panel space-y-3">
-        <h2 className="text-lg font-bold">{channels.PARTNER && channels.REFERRAL ? "Два способа продажи" : "Продажа клиентам"}</h2>
-        {!access && <p>Оформите заказ клиенту сами: вы укажете согласованную цену и получателя. Или поделитесь реферальной ссылкой: покупатель оформит заказ по розничной цене магазина, а комиссия будет учтена отдельно.</p>}
-        {channels.PARTNER && <Link className="app-button app-button-primary" href="/shop?mode=partner">Оформить заказ клиенту</Link>}
-        {channels.REFERRAL && <Link className="ml-4 inline-flex min-h-11 items-center underline" href="/shop?mode=partner">Открыть ссылки и материалы</Link>}
-      </section>}
       <PartnerEarnings compact blocked={blocked} />
-      {channels.REFERRAL && <section aria-label="Партнёрская ссылка" className="app-panel"><h2 className="text-lg font-bold">Ваша ссылка на магазин</h2>
-        <button className="app-button app-button-primary mt-3 min-h-11 px-4 disabled:opacity-40" disabled={pending || blocked || !!reacceptRequired} onClick={() => void getLink()}>Получить ссылку</button>
-        {link && <><p className="mt-3 break-all">{link}</p><button className="min-h-11 underline" onClick={() => { void navigator.clipboard.writeText(link).catch(() => setError("Не удалось скопировать. Скопируйте показанную ссылку вручную.")); }}>Скопировать ссылку</button></>}
-        {error && <p role="alert">{error}</p>}
-      </section>}
       <section id="orders" className="app-panel"><h2 className="text-lg font-bold">Последние заказы</h2>
         {ordersError ? <><p role="alert">Не удалось загрузить заказы.</p><button className="min-h-11 underline" onClick={() => setRetry((n) => n + 1)}>Повторить</button></>
            : orders === null ? <p role="status">Загрузка заказов…</p> : !orders.length ? <p>Заказов пока нет</p> : <ul>{orders.map((order) => <li className="mt-3" key={order.publicNumber}><Link className="inline-flex min-h-11 items-center underline" href={`/partner/orders/${encodeURIComponent(order.publicNumber)}`}>{order.publicNumber}</Link> · {orderStatuses[order.status] ?? order.status} · {new Intl.NumberFormat("ru-BY", { style: "currency", currency: order.currency }).format(order.totalMinor / 100)}</li>)}</ul>}
       </section>
     </>}
-    <Link className="inline-flex min-h-11 items-center underline" href="/shop">Выбрать часы</Link>
+    {channels.DIRECT && <Link className="inline-flex min-h-11 items-center underline" href="/shop">Витрина для покупателей</Link>}
   </div></main>;
 }

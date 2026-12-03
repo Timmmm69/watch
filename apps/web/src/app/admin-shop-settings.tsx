@@ -7,6 +7,7 @@ import { buttonClass, Field, inputClass } from "./admin-catalog-common";
 import { AdminPartnerRules } from "./admin-partner-rules";
 import { AdminPartnerAdmission } from "./admin-partner-admission";
 import { AdminStoreModel, modelFormIssue } from "./admin-store-model";
+import { PartnerStart, partnerStartChannels } from "./partner-start";
 
 type Preview = {
   shopName: string; catalogLabel: string; currency: string; fulfillment: "DELIVERY" | "PICKUP";
@@ -118,6 +119,8 @@ export function AdminShopSettings({ csrfToken, canConfigurePartnerRules, canConf
   }
 
   const pickupPoints = settings?.pickupPoints ?? [];
+  const modelIssue = settings && modelFormIssue(settings);
+  const sellerChannels = settings && partnerStartChannels(settings.storeModel, settings.partnersEnabled, settings.fulfillment);
   const editPoint = (id: string, changes: Partial<ShopPickupPoint>) => {
     edit({ pickupPoints: pickupPoints.map((point) => point.id === id ? { ...point, ...changes } : point) });
   };
@@ -190,7 +193,15 @@ export function AdminShopSettings({ csrfToken, canConfigurePartnerRules, canConf
         Назначьте цены в новой валюте перед публикацией.
       </p>}
       <AdminStoreModel key={settings.version} settings={settings} onChange={edit} />
-      <button className={buttonClass} disabled={pending || conflicted || !!modelFormIssue(settings)}>Сохранить настройки</button>
+      {sellerChannels && <details className="space-y-3 border-t border-hairline pt-4">
+        <summary className="min-h-11 cursor-pointer font-semibold">Предпросмотр первого экрана продавца</summary>
+        {modelIssue ? <p>Устраните замечания в модели магазина, чтобы увидеть первый экран продавца.</p>
+          : sellerChannels.PARTNER || sellerChannels.REFERRAL ? <>
+            <p className="text-sm text-muted">Первое действие после допуска и подтверждения условий. Предпросмотр учитывает черновик модели магазина.</p>
+            <PartnerStart channels={sellerChannels} preview />
+          </> : <p>Новые партнёрские продажи отключены. Заказы и начисления доступны в истории.</p>}
+      </details>}
+      <button className={buttonClass} disabled={pending || conflicted || !!modelIssue}>Сохранить настройки</button>
     </form>}
     {canConfigureAdmission && original?.partnersEnabled && <AdminPartnerAdmission csrfToken={csrfToken} />}
     {canConfigurePartnerRules && original?.partnersEnabled && original.currency === "BYN" &&

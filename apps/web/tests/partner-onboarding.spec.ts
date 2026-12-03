@@ -61,7 +61,7 @@ test("blocked Partner reads history and cannot generate links", async ({ page })
   await page.route("**/api/v1/partner/referral-links", (route) => { requests++; return route.fulfill({ json: { url: "https://t.me/example" } }); });
   await page.goto("/partner");
   await expect(page.getByText(/Историю заказов и начислений можно посмотреть/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Получить ссылку" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Получить ссылку" })).toHaveCount(0);
   await expect(page.getByText(/W-1/)).toBeVisible();
   expect(requests).toBe(0);
 });
@@ -75,7 +75,7 @@ test("reaccept preserves Partner and enables generic link without duplicate fina
     return route.fulfill({ json: { url: "https://t.me/watch?startapp=r_generic" } });
   });
   await page.goto("/partner");
-  await expect(page.getByRole("button", { name: "Получить ссылку" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Получить ссылку" })).toHaveCount(0);
   await expect(page.getByText(/Начислений пока нет/)).toBeVisible();
   const initialFinanceReads = financeReads;
   await page.getByRole("checkbox").check();
