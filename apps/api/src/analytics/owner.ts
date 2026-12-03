@@ -63,7 +63,7 @@ const result = (): OwnerReport["cohort"] => ({ orders: 0, unfinishedOrders: 0, d
 const obligations = (): OwnerReport["obligations"] => ({ pendingMinor: 0, availableMinor: 0, lockedMinor: 0,
   paidMinor: 0, debtMinor: 0, payoutBlocked: false });
 type Line = { id: string; variant_id: string; quantity: number; dropship_unit_price_minor: number;
-  customer_unit_price_minor: number; allocated_procurement_cost_minor: number | null; partner_owned: boolean;
+  customer_unit_price_minor: number; stock_deducted: boolean; shipment_cost_minor: number | null; partner_owned: boolean;
   returned: string; inspected: string; recovered: string; has_unknown_recovery: boolean; requested: boolean };
 
 export class OwnerAnalyticsService {
@@ -109,6 +109,7 @@ export class OwnerAnalyticsService {
         LEFT JOIN LATERAL(SELECT sum(amount_minor) AS total,count(*) AS entries FROM order_direct_expenses WHERE order_id=o.id) e ON true
         LEFT JOIN LATERAL(SELECT * FROM order_expense_reviews WHERE order_id=o.id ORDER BY created_at DESC,id DESC LIMIT 1) review ON true
         WHERE o.currency=$3 AND o.created_at >= $1::timestamptz AND o.created_at < $2::timestamptz ORDER BY o.created_at,o.id`, period)).rows;
+      // Delivery dispatch and pickup handover both write a SHIPMENT movement.
       const lines = (await client.query<Line & { order_id: string }>(`SELECT i.*,i.unit_price_minor AS customer_unit_price_minor,
         COALESCE(s.unit_minor,i.unit_price_minor)-CASE WHEN o.commission_eligible_snapshot THEN i.partner_commission_unit_snapshot_minor ELSE 0 END AS dropship_unit_price_minor,
         s.order_item_id IS NOT NULL AS partner_owned,
@@ -116,8 +117,11 @@ export class OwnerAnalyticsService {
           WHERE ri.order_item_id=i.id AND r.status='COMPLETED'),0)::text AS returned,
         COALESCE(m.inspected,0)::text AS inspected,COALESCE(m.recovered,0)::text AS recovered,
         COALESCE(m.unknown,false) AS has_unknown_recovery,
-        EXISTS(SELECT 1 FROM return_items ri JOIN returns r ON r.id=ri.return_id WHERE ri.order_item_id=i.id AND r.status='REQUESTED') AS requested
+        EXISTS(SELECT 1 FROM return_items ri JOIN returns r ON r.id=ri.return_id WHERE ri.order_item_id=i.id AND r.status='REQUESTED') AS requested,
+        shipment.id IS NOT NULL AS stock_deducted,shipment.procurement_cost_minor AS shipment_cost_minor
         FROM order_items i JOIN orders o ON o.id=i.order_id
+        LEFT JOIN inventory_reservations reservation ON reservation.order_id=i.order_id AND reservation.variant_id=i.variant_id
+        LEFT JOIN inventory_movements shipment ON shipment.reservation_id=reservation.id AND shipment.kind='SHIPMENT'
         LEFT JOIN order_item_shop_shares s ON s.order_item_id=i.id
         LEFT JOIN LATERAL(SELECT sum(m.quantity) AS inspected,sum(m.saleable_cost_minor) AS recovered,
           bool_or(m.saleable_quantity>0 AND m.saleable_cost_minor IS NULL) AS unknown
@@ -174,10 +178,10 @@ export class OwnerAnalyticsService {
           const allocatedExpense=Number(BigInt(o.expense_total)*BigInt(before+i.quantity)/BigInt(q)-BigInt(o.expense_total)*BigInt(before)/BigInt(q));
           before+=i.quantity;
           let cost=0;
-          if (o.shipped_at) {
+          if (i.stock_deducted) {
             if (!i.partner_owned) {
-              if (i.allocated_procurement_cost_minor===null) limitations.add('Неизвестна закупка');
-              else cost=i.allocated_procurement_cost_minor-Number(i.recovered);
+              if (i.shipment_cost_minor===null) limitations.add('Неизвестна закупка');
+              else cost=i.shipment_cost_minor-Number(i.recovered);
             }
             const expected=failed ? i.quantity : returned;
             if (Number(i.inspected)<expected || (!i.partner_owned && i.has_unknown_recovery))

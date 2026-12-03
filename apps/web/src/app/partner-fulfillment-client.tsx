@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import type { AdminReturnInspection } from "@watch/contracts";
 
 type Stock = { variantId: string; sku: string; title: string; onHand: number; reserved: number; available: number };
 type ReturnLine = { id: string; orderItemId: string; title: string; quantity: number; inspectedQuantity: number };
@@ -15,6 +16,7 @@ type Order = {
 };
 type Overview = { stock: Stock[]; orders: Order[] };
 
+const inspectionStorageKey = "watch:partner-return-inspections";
 const actionLabels: Record<string, string> = {
   CONFIRMED: "Подтвердить", FULFILLING: "Начать сборку", READY_FOR_PICKUP: "Готов к выдаче",
   SHIPPED: "Отправить", DELIVERED: "Выдан", DELIVERY_FAILED: "Не доставлен", CANCELLED: "Отменить"
@@ -31,6 +33,16 @@ function errorText(response: Response, body: { error?: { code?: string } }) {
   return "Не удалось сохранить действие. Обновите задания и повторите попытку.";
 }
 
+class FulfillmentRequestError extends Error {
+  readonly inspectionRejected: boolean;
+
+  constructor(response: Response, body: { error?: { code?: string } }) {
+    const invalidInput = response.status === 400 && body.error?.code === "VALIDATION_ERROR";
+    super(invalidInput ? "Проверьте поля формы." : errorText(response, body));
+    this.inspectionRejected = invalidInput || (response.status === 409 && body.error?.code === "RETURN_QUANTITY_EXCEEDED");
+  }
+}
+
 export function PartnerFulfillmentScreen() {
   const token = useRef("");
   const busy = useRef(false);
@@ -44,6 +56,7 @@ export function PartnerFulfillmentScreen() {
   const [inspectForm, setInspectForm] = useState<string | null>(null);
   const [inspection, setInspection] = useState<Record<string, { quantity: number; saleableQuantity: number }>>({});
   const [inspectionReason, setInspectionReason] = useState("");
+  const [inspectionAttempts, setInspectionAttempts] = useState<Record<string, AdminReturnInspection>>({});
   const createReturnAttempts = useRef(new Map<string, string>());
 
   const request = useCallback(async (path: string, payload?: object, headers?: Record<string, string>) => {
@@ -57,9 +70,8 @@ export function PartnerFulfillmentScreen() {
       const session = await fetch("/api/v1/auth/session", { credentials: "same-origin", cache: "no-store" });
       if (session.ok) { token.current = (await session.json() as { csrfToken: string }).csrfToken; response = await send(); }
     }
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(errorText(response, body));
-    return body;
+    if (!response.ok) throw new FulfillmentRequestError(response, (await response.json().catch(() => null)) ?? {});
+    return response.json();
   }, []);
 
   const refresh = useCallback(async () => {
@@ -74,7 +86,13 @@ export function PartnerFulfillmentScreen() {
     finally { setLoading(false); }
   }, [request]);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(inspectionStorageKey);
+      if (saved) setInspectionAttempts(JSON.parse(saved) as Record<string, AdminReturnInspection>);
+    } catch { /* Storage can be unavailable in the embedded browser. */ }
+    void refresh();
+  }, [refresh]);
 
   const transition = async (order: Order, target: string) => {
     if (busy.current) return;
@@ -104,19 +122,45 @@ export function PartnerFulfillmentScreen() {
     finally { busy.current = false; setPending(""); }
   };
 
-  const inspectReturn = async (event: FormEvent<HTMLFormElement>, item: FulfillmentReturn) => {
+  const saveInspection = async (returnId: string, attempt: AdminReturnInspection) => {
+    if (busy.current) return;
+    busy.current = true; setPending(`${returnId}:inspect`); setError("");
+    const attempts = { ...inspectionAttempts, [returnId]: attempt };
+    const remember = () => {
+      setInspectionAttempts({ ...attempts });
+      try { sessionStorage.setItem(inspectionStorageKey, JSON.stringify(attempts)); }
+      catch { /* Keep the attempt in memory if storage is unavailable. */ }
+    };
+    remember();
+    try {
+      const result = await request(`/api/v1/partner/fulfillment/returns/${encodeURIComponent(returnId)}/inspect`, attempt);
+      if (result?.id !== returnId || result.status !== "COMPLETED") throw new Error("Inspection acknowledgement missing");
+      delete attempts[returnId];
+      remember();
+      if (inspectForm === returnId) { setInspectForm(null); setInspection({}); setInspectionReason(""); }
+      await refresh();
+    } catch (cause) {
+      // These errors confirm that no inspection was saved under this key.
+      if (cause instanceof FulfillmentRequestError && cause.inspectionRejected) {
+        delete attempts[returnId];
+        remember();
+        setError(cause.message);
+      } else {
+        setError("Не удалось подтвердить сохранение осмотра. Повторите отправку этой записи.");
+      }
+    } finally { busy.current = false; setPending(""); }
+  };
+
+  const inspectReturn = (event: FormEvent<HTMLFormElement>, item: FulfillmentReturn) => {
     event.preventDefault();
+    if (busy.current || inspectionAttempts[item.id]) return;
     const items = item.items.map((line) => ({ returnItemId: line.id, ...(inspection[line.id] ?? { quantity: 0, saleableQuantity: 0 }) }))
       .filter((line) => line.quantity > 0);
-    if (!items.length || !inspectionReason.trim() || busy.current) {
-      setError(!inspectionReason.trim() ? "Укажите результат осмотра." : "Укажите фактически принятое количество."); return;
+    const reason = inspectionReason.trim();
+    if (!items.length || !reason) {
+      setError(!reason ? "Укажите результат осмотра." : "Укажите фактически принятое количество."); return;
     }
-    busy.current = true; setPending(`${item.id}:inspect`); setError("");
-    try {
-      await request(`/api/v1/partner/fulfillment/returns/${encodeURIComponent(item.id)}/inspect`, { reason: inspectionReason.trim(), items, operationKey: crypto.randomUUID() });
-      setInspectForm(null); setInspection({}); setInspectionReason(""); await refresh();
-    } catch (cause) { setError((cause as Error).message); }
-    finally { busy.current = false; setPending(""); }
+    void saveInspection(item.id, { reason, items, operationKey: crypto.randomUUID() });
   };
 
   const completeReturn = async (id: string) => {
@@ -157,10 +201,15 @@ export function PartnerFulfillmentScreen() {
             <label className="block">Причина<textarea className="mt-1 block w-full" required maxLength={1000} value={returnReason} onChange={(event) => setReturnReason(event.target.value)} /></label>
             <button className="app-button app-button-primary min-h-11 px-4" disabled={!!pending}>Зарегистрировать возврат</button>
           </form>}
-          {order.returns.map((item) => { const inspected = item.items.reduce((total, line) => total + line.inspectedQuantity, 0); const quantity = item.items.reduce((total, line) => total + line.quantity, 0); return <section key={item.id} aria-label={`Возврат ${item.id}`} className="rounded bg-surface p-3 space-y-2"><p>Возврат · {returnLabels[item.status] ?? item.status}</p>
+          {order.returns.map((item) => { const inspected = item.items.reduce((total, line) => total + line.inspectedQuantity, 0); const quantity = item.items.reduce((total, line) => total + line.quantity, 0); const attempt = inspectionAttempts[item.id]; return <section key={item.id} aria-label={`Возврат ${item.id}`} className="rounded bg-surface p-3 space-y-2"><p>Возврат · {returnLabels[item.status] ?? item.status}</p>
             <ul>{item.items.map((line) => <li key={line.id}>{line.title} · {line.quantity} шт.</li>)}</ul>
             {item.status === "COMPLETED" && <p>Осмотрено {inspected} из {quantity} шт.</p>}
-            {item.status === "COMPLETED" && inspected < quantity && <><button className="min-h-11 underline" disabled={!!pending} onClick={() => { setInspectForm(inspectForm === item.id ? null : item.id); setError(""); }}>Осмотреть товар</button>
+            {attempt && <button className="app-button app-button-primary min-h-11 px-4" disabled={loading || !!pending}
+              onClick={() => void saveInspection(item.id, attempt)}>{pending === `${item.id}:inspect` ? "Сохранение…" : "Повторить отправку осмотра"}</button>}
+            {item.status === "COMPLETED" && inspected < quantity && !attempt && <><button className="min-h-11 underline" disabled={loading || !!pending} onClick={() => {
+              if (inspectForm !== item.id) { setInspection({}); setInspectionReason(""); }
+              setInspectForm(inspectForm === item.id ? null : item.id); setError("");
+            }}>Осмотреть товар</button>
               {inspectForm === item.id && <form aria-label={`Осмотр возврата ${item.id}`} onSubmit={(event) => void inspectReturn(event, item)} className="space-y-3">
                 {item.items.map((line) => { const value = inspection[line.id] ?? { quantity: 0, saleableQuantity: 0 }; const remaining = line.quantity - line.inspectedQuantity; return <fieldset key={line.id} className="space-y-1"><legend>{line.title} · осталось осмотреть {remaining} шт.</legend>
                   <label className="block">Принято<input className="mt-1 block min-h-11 w-full" type="number" min={0} max={remaining} value={value.quantity} onChange={(event) => { const quantity = Math.max(0, Math.min(remaining, Number(event.target.value) || 0)); setInspection({ ...inspection, [line.id]: { quantity, saleableQuantity: Math.min(value.saleableQuantity, quantity) } }); }} /></label>
