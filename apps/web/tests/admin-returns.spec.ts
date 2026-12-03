@@ -146,6 +146,15 @@ test("create loads a DELIVERED Order via preset, previews the effect and submits
   expect(submissions).toEqual([{ orderId: id, reason: "Брак при доставке", items: [{ orderItemId, quantity: 1 }] }]);
   await expect(page.getByText("Брак при доставке", { exact: true })).toBeVisible();
 });
+test("explains when the assigned partner handles returns for the selected order", async ({ page }) => {
+  await page.route("**/api/v1/auth/session", (route) => route.fulfill({ json: { user: { firstName: "Admin" }, csrfToken: "fixture", isAdmin: true } }));
+  await page.route(`**/api/v1/admin/orders/${id}`, (route) => route.fulfill({ json: { ...order, roles: { returnReceiverPartnerId: returnId } } }));
+  await page.route("**/api/v1/admin/returns?**", (route) => route.fulfill({ json: { items: [], total: 0, page: 1, limit: 20 } }));
+  await page.goto(`/admin/returns?order=${id}`);
+  await expect(page.getByText("Возврат по этому заказу принимает партнёр.")).toBeVisible();
+  await expect(page.getByRole("form", { name: "Оформление возврата" })).toHaveCount(0);
+});
+
 test("create rejects non-DELIVERED Orders and quantity overruns without losing the form", async ({ page }) => {
   await page.route("**/api/v1/auth/session", (route) => route.fulfill({ json: { user: { firstName: "Admin" }, csrfToken: "fixture", isAdmin: true } }));
   await page.route(`**/api/v1/admin/orders/${id}`, (route) => route.fulfill({ json: { ...order, status: "FULFILLING" } }));

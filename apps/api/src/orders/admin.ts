@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { reconcileOverpayment } from "../finance/coverage.js";
 import { reconcilePartnerSettlement } from "../finance/partner-settlement.js";
 import { partnerOwnsRole, readOrderRoles } from "../shop/fulfillment-roles.js";
+import { returnableQuantitySql } from "../returns/availability.js";
 import type { Pool, PoolClient } from "pg";
 import { CommissionError, holdOrderCommissions, reverseOrderCommissions } from "../finance/commissions.js";
 import { NativeInventoryService, usesNativeInventory, type NativeReservation } from "../inventory/native.js";
@@ -93,7 +94,8 @@ export class AdminOrderService {
       };
     }
     const items = (await this.pool.query(`SELECT id,variant_id AS "variantId",sku_snapshot AS sku,title_snapshot AS title,
-      attributes_snapshot AS attributes,quantity,unit_price_minor AS "unitPriceMinor",line_total_minor AS "lineTotalMinor",
+      attributes_snapshot AS attributes,quantity,${returnableQuantitySql} AS "returnableQuantity",
+      unit_price_minor AS "unitPriceMinor",line_total_minor AS "lineTotalMinor",
       partner_commission_unit_snapshot_minor AS "partnerCommissionUnitMinor",supplier_settlement_unit_snapshot_minor AS "supplierSettlementUnitMinor",
       to_jsonb(i)->'partner_rule_snapshot' AS "partnerRuleSnapshot"
       FROM order_items i WHERE order_id=$1 ORDER BY id`, [id])).rows;

@@ -45,6 +45,12 @@ test.describe("T49 real Session/API/PostgreSQL fulfillment forms", () => {
     expect((await f.pool.query("SELECT native_on_hand,native_free_value_minor FROM inventory_items")).rows[0]).toEqual({native_on_hand:2,native_free_value_minor:16001});
     expect((await f.pool.query("SELECT status,delivered_at FROM orders")).rows[0]).toEqual({status:"SHIPPED",delivered_at:null});
     await page.screenshot({path:"test-results/t49-received.png",fullPage:true});
+    await page.goto(`/admin/returns?order=${orderId}`);
+    await expect(page.getByText("В заказе больше нет товаров, доступных для возврата.")).toBeVisible();
+    await expect(page.getByRole("form", {name:"Оформление возврата"})).toHaveCount(0);
+    await page.goto(`/admin/orders/${orderId}`);
+    await expect(page.getByRole("heading", {name:"Товары"})).toBeVisible();
+    await expect(page.getByRole("link", {name:"Оформить возврат",exact:true})).toHaveCount(0);
   });
 
   test("cancels before shipment with one released reservation and unchanged physical quantity",async({page})=>{
@@ -61,12 +67,16 @@ test.describe("T49 real Session/API/PostgreSQL fulfillment forms", () => {
     const item=(await f.pool.query("SELECT id FROM order_items")).rows[0].id;
     const r=await f.returns.create(f.owners[2]!.user,{orderId,reason:"TEST ONLY",items:[{orderItemId:item,quantity:1}]});
     const original=(await f.pool.query("SELECT completion_eligible_at FROM orders")).rows[0].completion_eligible_at;
+    await page.goto(`/admin/returns?order=${orderId}`);
+    await expect(page.getByLabel("Количество к возврату")).toHaveAttribute("max","2");
     await page.goto(`/admin/returns/${r.id}`);
     await page.getByRole("button",{name:"Отклонить возврат",exact:true}).click();
     await page.getByRole("region",{name:"Отклонение возврата"}).getByRole("button",{name:"Отклонить возврат",exact:true}).click();
     await expect(page.getByText(/^Отклонён · создан/)).toBeVisible();
     expect((await f.pool.query("SELECT completion_eligible_at FROM orders")).rows[0].completion_eligible_at).toEqual(original);
     expect((await f.pool.query("SELECT reversed_amount_minor FROM commissions")).rows[0].reversed_amount_minor).toBe(0);
+    await page.goto(`/admin/returns?order=${orderId}`);
+    await expect(page.getByLabel("Количество к возврату")).toHaveAttribute("max","3");
   });
 
   test("retries a lost committed physical acceptance response using the original operation key",async({page})=>{

@@ -9,6 +9,7 @@ import { NativeInventoryError, NativeInventoryService, usesNativeInventory } fro
 import { releaseUnaffectedCommissions } from "../orders/completion.js";
 import { lockShopSettings, shopCurrency } from "../shop/settings.js";
 import { partnerOwnsRole, readOrderRoles } from "../shop/fulfillment-roles.js";
+import { allocatedReturnItemsSql } from "./availability.js";
 
 export class ReturnError extends Error {
   constructor(readonly code: "NOT_FOUND" | "VALIDATION_ERROR" | "RETURN_NOT_ALLOWED"
@@ -129,8 +130,8 @@ export class AdminReturnService {
       if (input.items.some((item) => !ordered.has(item.orderItemId))) throw new ReturnError("VALIDATION_ERROR");
       const returned = new Map((await client.query<{ order_item_id: string; returned: number }>(
         `SELECT ri.order_item_id,COALESCE(SUM(ri.quantity),0)::int AS returned
-         FROM return_items ri JOIN returns r ON r.id=ri.return_id
-         WHERE r.order_id=$1 AND r.status IN ('REQUESTED','COMPLETED') AND ri.order_item_id=ANY($2::uuid[])
+         FROM ${allocatedReturnItemsSql}
+         WHERE ri.order_id=$1 AND ri.order_item_id=ANY($2::uuid[])
          GROUP BY ri.order_item_id`, [input.orderId, itemIds])).rows.map((row) => [row.order_item_id, row.returned]));
       for (const item of input.items) {
         if ((returned.get(item.orderItemId) ?? 0) + item.quantity > ordered.get(item.orderItemId)!)
@@ -182,8 +183,8 @@ export class AdminReturnService {
         if (row.status !== "REQUESTED" || !["SHIPPED", "DELIVERED", "COMPLETED"].includes(order.status)) throw new ReturnError("RETURN_NOT_ALLOWED");
         if (!items.length) throw new ReturnError("INTERNAL_INVARIANT_VIOLATION");
         const quantities = (await client.query<{ order_item_id: string; returned: number }>(
-          `SELECT ri.order_item_id,SUM(ri.quantity)::int AS returned FROM return_items ri JOIN returns r ON r.id=ri.return_id
-           WHERE r.order_id=$1 AND r.status IN ('REQUESTED','COMPLETED') AND ri.order_item_id=ANY($2::uuid[]) GROUP BY ri.order_item_id`,
+          `SELECT ri.order_item_id,SUM(ri.quantity)::int AS returned FROM ${allocatedReturnItemsSql}
+           WHERE ri.order_id=$1 AND ri.order_item_id=ANY($2::uuid[]) GROUP BY ri.order_item_id`,
           [identity.order_id, items.map((item) => item.id)])).rows;
         const returned = new Map(quantities.map((item) => [item.order_item_id, item.returned]));
         const byItem = new Map(commissions.map((commission) => [commission.order_item_id, commission.id]));

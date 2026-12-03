@@ -11,7 +11,7 @@ type Contact = { recipientName: string | null; phone: string | null; address: st
 type Order = {
   id: string; publicNumber: string; status: string; totalMinor: number; currency: string;
   pickupPoint?: { name: string; address: string; hours: string };
-  items: { id: string; title: string; quantity: number }[]; allowedActions: string[];
+  items: { id: string; title: string; quantity: number; returnableQuantity?: number }[]; allowedActions: string[];
   contact?: Contact; returns: FulfillmentReturn[]; canReceiveReturn: boolean; overduePickup?: boolean;
 };
 type Overview = { stock: Stock[]; orders: Order[] };
@@ -215,13 +215,19 @@ export function PartnerFulfillmentScreen() {
           </section>}
           <div className="flex flex-wrap gap-2">{order.allowedActions.map((target) => <button key={target} className="app-button app-button-primary min-h-11 px-4" disabled={!!pending}
             onClick={() => void transition(order, target)}>{pending === `${order.id}:${target}` ? "Сохранение…" : actionLabels[target] ?? target}</button>)}</div>
-          {order.canReceiveReturn && <button className="min-h-11 underline" disabled={!!pending} onClick={() => { setReturnForm(returnForm === order.id ? null : order.id); setError(""); }}>Принять возврат</button>}
-          {returnForm === order.id && <form aria-label={`Возврат ${order.publicNumber}`} className="space-y-3 rounded bg-surface p-3" onSubmit={(event) => void createReturn(event, order)}>
-            {order.items.map((item) => <label key={item.id} className="block">{item.title} · максимум {item.quantity}<input className="mt-1 block min-h-11 w-full" type="number" min={0} max={item.quantity} value={returnQuantities[item.id] ?? 0}
-              onChange={(event) => setReturnQuantities({ ...returnQuantities, [item.id]: Math.max(0, Math.min(item.quantity, Number(event.target.value) || 0)) })} /></label>)}
-            <label className="block">Причина<textarea className="mt-1 block w-full" required maxLength={1000} value={returnReason} onChange={(event) => setReturnReason(event.target.value)} /></label>
-            <button className="app-button app-button-primary min-h-11 px-4" disabled={!!pending}>Зарегистрировать возврат</button>
-          </form>}
+          {order.canReceiveReturn && (order.items.some(item => (item.returnableQuantity ?? item.quantity) > 0) ? <>
+            <button className="min-h-11 underline" disabled={!!pending} onClick={() => { setReturnForm(returnForm === order.id ? null : order.id); setError(""); }}>Принять возврат</button>
+            {returnForm === order.id && <form aria-label={`Возврат ${order.publicNumber}`} className="space-y-3 rounded bg-surface p-3" onSubmit={(event) => void createReturn(event, order)}>
+              {order.items.map((item) => {
+                const available = item.returnableQuantity ?? item.quantity;
+                return <label key={item.id} className="block">{item.title} · доступно к возврату {available} шт.
+                  <input className="mt-1 block min-h-11 w-full" type="number" min={0} max={available} value={returnQuantities[item.id] ?? 0}
+                    onChange={(event) => setReturnQuantities({ ...returnQuantities, [item.id]: Math.max(0, Math.min(available, Number(event.target.value) || 0)) })} /></label>;
+              })}
+              <label className="block">Причина<textarea className="mt-1 block w-full" required maxLength={1000} value={returnReason} onChange={(event) => setReturnReason(event.target.value)} /></label>
+              <button className="app-button app-button-primary min-h-11 px-4" disabled={!!pending}>Зарегистрировать возврат</button>
+            </form>}
+          </> : <p>В заказе больше нет товаров, доступных для возврата.</p>)}
           {order.returns.map((item) => { const inspected = item.items.reduce((total, line) => total + line.inspectedQuantity, 0); const quantity = item.items.reduce((total, line) => total + line.quantity, 0); const attempt = inspectionAttempts[item.id]; return <section key={item.id} aria-label={`Возврат ${item.id}`} className="rounded bg-surface p-3 space-y-2"><p>Возврат · {returnLabels[item.status] ?? item.status}</p>
             <ul>{item.items.map((line) => <li key={line.id}>{line.title} · {line.quantity} шт.</li>)}</ul>
             {item.status === "COMPLETED" && <p>Осмотрено {inspected} из {quantity} шт.</p>}

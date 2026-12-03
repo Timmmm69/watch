@@ -23,7 +23,7 @@ beforeAll(async () => {
   for (const table of ["users", "platform_settings", "suppliers", "partners", "legal_documents", "products", "product_variants",
     "inventory_items", "inventory_sync_runs", "attribution_touches", "partner_terms_acceptances", "events", "audit_logs"])
     await pool.query(`CREATE TABLE ${table} (LIKE public.${table} INCLUDING ALL)`);
-  for (const migration of ["20260930100000_cart", "20260930110000_orders", "20261001000000_commission_ledger"])
+  for (const migration of ["20260930100000_cart", "20260930110000_orders", "20261001000000_commission_ledger", "20261002000000_returns"])
     await pool.query(await readFile(new URL(`../../../../packages/db/prisma/migrations/${migration}/migration.sql`, import.meta.url), "utf8"));
   // This legacy fixture deliberately predates native initialization. New native
   await pool.query("ALTER TABLE orders ADD economic_regime text DEFAULT 'LEGACY_FIXED'");
@@ -304,6 +304,19 @@ describe.skipIf(!pool)("Admin Order state machine against PostgreSQL", () => {
     expect((await reserve()).status).toBe(first === "CANCELLED" ? "RELEASED" : "CONSUMED");
     expect((await service.detail(id)).status).toBe(first);
   });
+  it("subtracts open legacy returns from the available quantity and releases it on cancellation", async () => {
+    await advance("CONFIRMED", "FULFILLING", "SHIPPED");
+    const item = (await service.detail(id)).items[0]!;
+    expect(item.returnableQuantity).toBe(1);
+    const returnId = randomUUID();
+    await pool!.query(`INSERT INTO returns(id,order_id,reason,created_by_admin_user_id) VALUES($1,$2,'TEST ONLY',$3)`, [returnId,id,buyer]);
+    await pool!.query(`INSERT INTO return_items(id,return_id,order_id,order_item_id,quantity) VALUES($1,$2,$3,$4,1)`,
+      [randomUUID(),returnId,id,item.id]);
+    expect((await service.detail(id)).items[0]!.returnableQuantity).toBe(0);
+    await pool!.query("UPDATE returns SET status='CANCELLED' WHERE id=$1", [returnId]);
+    expect((await service.detail(id)).items[0]!.returnableQuantity).toBe(1);
+  });
+
   it("serves Admin detail snapshots, filters, pagination and operational overdue without cancellation", async () => {
     const detail = await service.detail(id);
     expect(detail.fulfillment).toMatchObject({ recipientName: "Private Buyer", address: "Private Address" });
