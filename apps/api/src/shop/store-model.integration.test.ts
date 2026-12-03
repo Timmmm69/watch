@@ -22,9 +22,10 @@ const profile = { version: 0, shopName: "TEST ONLY", catalogLabel: "Тестов
   timezone: "Europe/Minsk", fulfillment: "DELIVERY" as const, partnersEnabled: true };
 const closedModel = (scheme: StoreScheme): StoreModel => ({ audience: "PARTNERS", partnerOrders: true,
   referralOrders: false, directOrders: false, closedReferral: false, scheme });
-const cash = (kind: "RECEIPT" | "REFUND", amountMinor: number, holder: string | null, obligationId?: string) => ({
+const cash = (kind: "RECEIPT" | "REFUND", amountMinor: number, holder: string | null, afterTransfer: boolean, obligationId?: string) => ({
   kind, amountMinor, cashHolderPartnerId: holder, obligationId, operationKey: randomUUID(), confirmed: true,
-  reference: `TEST:${randomUUID()}`, occurredAt: new Date(Date.now() - 1000).toISOString(), reason: "TEST ONLY model",
+  reference: `TEST:MODEL:${kind}:${afterTransfer ? "AFTER" : "BEFORE"}`,
+  occurredAt: new Date(Date.now() - 1000).toISOString(), reason: "TEST ONLY model",
 });
 
 async function product(f: Fixture, quantity = 1) {
@@ -117,7 +118,8 @@ describe.skipIf(!disposableUrl())("store model on isolated PostgreSQL", () => {
       for (const target of ["CONFIRMED", "FULFILLING", "SHIPPED", "DELIVERED"] as const)
         await f.orders.transition(order.id, receiver.user, target, undefined, stockOwner === "PARTNER");
       expect(await stock()).toEqual({ native_on_hand: 0, native_reserved_quantity: 0 });
-      expect((await record(cash("RECEIPT", 10_000, holder))).statusCode).toBe(200);
+      const receipt = await record(cash("RECEIPT", 10_000, holder, confirmed));
+      expect(receipt.statusCode, receipt.body).toBe(200);
       expect((await settlement()).due).toEqual(due);
       expect((await f.views.getPartnerOrder(partnerId, order.publicNumber)).settlement).toEqual({
         earningsAtCheckoutMinor: 2_000, partnerReceivedPayment: payableToShop,
@@ -137,7 +139,7 @@ describe.skipIf(!disposableUrl())("store model on isolated PostgreSQL", () => {
       await f.returns.complete(returned.id, receiver.user, undefined, undefined, stockOwner === "PARTNER");
       const obligation = (await new OrderMoneyService(f.pool).detail(order.id)).obligations[0]!;
       expect(obligation.outstandingMinor).toBe(10_000);
-      const refund = await record(cash("REFUND", -10_000, holder, obligation.id));
+      const refund = await record(cash("REFUND", -10_000, holder, confirmed, obligation.id));
       expect(refund.statusCode, refund.body).toBe(200);
       const detail = await f.returns.detail(returned.id);
       await f.returns.inspect(returned.id, receiver.user, { operationKey: randomUUID(), reason: "TEST ONLY",
