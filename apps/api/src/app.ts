@@ -659,8 +659,10 @@ export function createApp({ shopSettings, partnerRules, partnerAdmission, fulfil
         if (!parsed.success) {
           return reply.code(400).send({ error: { code: "VALIDATION_ERROR", message: "Invalid onboarding request", details: {}, requestId: request.id } });
         }
-        const result = await partner.onboard(request.auth!.user.id, parsed.data.documentId, parsed.data.documentVersion,
-          parsed.data.guideVersion, parsed.data.inviteToken);
+        const { documentId, documentVersion, guideVersion, inviteToken } = parsed.data;
+        const onboardingArgs = [request.auth!.user.id, documentId, documentVersion] as const;
+        const result = partnerAdmission ? await partner.onboard(...onboardingArgs, guideVersion, inviteToken)
+          : await partner.onboard(...onboardingArgs);
         if (result.kind === "stale") {
           return reply.code(409).send({ error: { code: "TERMS_VERSION_CHANGED", message: "Partner Terms version changed", details: { currentDocument: result.currentDocument }, requestId: request.id } });
         }
