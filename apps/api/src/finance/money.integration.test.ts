@@ -173,6 +173,38 @@ describe.skipIf(!disposableUrl())("T50 observed money / remuneration / payout on
     await expect(payouts().transition(actor(), p.payout.id, { target: "PAID", externalReference: "TEST:blocked" })).rejects.toMatchObject({ code: "PAYOUT_FACTS_CHANGED" });
     await payouts().transition(actor(), p.payout.id, { target: "REJECTED" }); expect(await balance()).toEqual({ available: 4500, locked: 0 });
   });
+  it("rechecks unallocated earnings used to cover old debt before confirming a payout", async () => {
+    const original = await setup(1);
+    const partner = f.owners[0]!.user;
+    const service = payouts();
+    await deliver(original.id); await receive(original.id, 14500); await worker().completeOrder(original.id);
+    const paid = await service.request(partner, randomUUID());
+    await service.transition(actor(), paid.payout.id, { target: "PAID", externalReference: "TEST:earlier-transfer" });
+    const late = await requested(original);
+    await f.returns.complete(late.id, actor());
+    expect(await balance()).toEqual({ available: -4500, locked: 0 });
+
+    const first = await place(2);
+    await deliver(first.id); await receive(first.id, 29000); await worker().completeOrder(first.id);
+    const second = await place(1, 13000);
+    await deliver(second.id); await receive(second.id, 13000); await worker().completeOrder(second.id);
+    const request = (await service.request(partner, randomUUID())).payout;
+    const firstCommission = (await f.pool.query("SELECT id FROM commissions WHERE order_id=$1", [first.id])).rows[0].id;
+    expect(request.amountMinor).toBe(7500);
+    expect(request.allocations).toMatchObject([{ commissionId: firstCommission, amountMinor: 7500 }]);
+
+    const pending = await requested(second);
+    const confirm = { target: "PAID", externalReference: "TEST:later-transfer" };
+    await expect(service.transition(actor(), request.id, confirm)).rejects.toMatchObject({ code: "PAYOUT_FACTS_CHANGED" });
+    expect(await service.detail(request.id)).toMatchObject({ status: "REQUESTED" });
+    expect(await balance()).toEqual({ available: 0, locked: 7500 });
+
+    const replacement = await place(1, 13000);
+    await deliver(replacement.id); await receive(replacement.id, 13000); await worker().completeOrder(replacement.id);
+    expect((await f.returns.detail(pending.id)).status).toBe("REQUESTED");
+    await expect(service.transition(actor(), request.id, confirm)).resolves.toMatchObject({ status: "PAID" });
+    expect(await balance()).toEqual({ available: 3000, locked: 0 });
+  });
   it("requires an actual transfer reference, replays once, rejects altered and reused transfer identities", async () => {
     const o = await setup(1); await deliver(o.id); await receive(o.id, 14500); await worker().completeOrder(o.id);
     const p = await payouts().request(f.owners[0]!.user, randomUUID());

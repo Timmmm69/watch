@@ -138,8 +138,9 @@ export class NativeInventoryService {
       const old = previous.rows[0];
       if (old) {
         // Negative corrections allocate server-side: supplied cost must be null.
+        const countChanged = expectedOnHand !== undefined && old.on_hand_after - old.on_hand_delta !== expectedOnHand;
         if (old.variant_id!==variantId || old.kind!==kind || old.quantity!==quantity || (quantity>=0 && old.procurement_cost_minor!==cost) || old.actor_user_id!==op.actorUserId
-          || old.reason!==op.reason || old.occurred_at.getTime()!==op.occurredAt.getTime()) throw new NativeInventoryError("IDEMPOTENCY_CONFLICT");
+          || old.reason!==op.reason || old.occurred_at.getTime()!==op.occurredAt.getTime() || countChanged) throw new NativeInventoryError("IDEMPOTENCY_CONFLICT");
         return {replayed:true};
       }
       if (expectedOnHand !== undefined && stock.native_on_hand !== expectedOnHand) throw new NativeInventoryError("STOCK_CHANGED");
