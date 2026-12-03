@@ -50,7 +50,7 @@ test.describe("independent retail and partner journeys on real PostgreSQL", () =
     await page.screenshot({ path: "test-results/ux-onboarding-mobile.png", fullPage: true });
     await page.getByRole("checkbox").check();
     await page.getByRole("button", { name: "Принять условия и начать" }).click();
-    await expect(page.getByRole("heading", { name: "Два способа продажи" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Первое действие продавца" })).toContainText("Каталог и материалы");
     const created = (await f.pool.query("SELECT id,status FROM partners WHERE user_id=$1", [f.owners[2]!.user])).rows[0];
     expect(created.status).toBe("ACTIVE");
     expect((await f.pool.query("SELECT 1 FROM partner_terms_acceptances WHERE partner_id=$1", [created.id])).rowCount).toBe(1);
@@ -80,7 +80,7 @@ test.describe("independent retail and partner journeys on real PostgreSQL", () =
     await f.pool.query("UPDATE partners SET status='BLOCKED' WHERE id=$1", [created.id]);
     await page.goto("/partner");
     await expect(page.getByText(/Новые заказы и заявки на выплату недоступны/)).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Два способа продажи" })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Первое действие продавца" })).toHaveCount(0);
     await page.screenshot({ path: "test-results/ux-blocked-partner-mobile.png", fullPage: true });
   });
 });

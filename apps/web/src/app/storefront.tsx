@@ -221,7 +221,7 @@ export function Storefront({ name, csrfToken, partner, partnerTermsReacceptRequi
           : <p>{detail.partnerView?.readOnlyReason === "PARTNER_BLOCKED" ? "Новые заказы недоступны. Обратитесь в поддержку." : partnerTermsReacceptRequired || detail.partnerView?.readOnlyReason === "TERMS_REACCEPT_REQUIRED" ? "Примите текущие условия в кабинете." : "Оформление недоступно."}</p>)}
       </div>)}</section>}
     </section> : <>
-      <h2 className="mb-4 text-2xl font-bold tracking-tight">{shop?.catalogLabel ?? "Каталог часов"}</h2>
+      <h2 id="partner-products" className="mb-4 text-2xl font-bold tracking-tight">{shop?.catalogLabel ?? "Каталог часов"}</h2>
       <form onSubmit={apply} className="shop-search mb-5 flex gap-2"><label className="sr-only" htmlFor="shop-search">Поиск товаров</label>
         <input id="shop-search" value={draft.q} onChange={(e) => setDraft({ ...draft, q: e.target.value })}
           placeholder="Поиск товаров" maxLength={100} className="app-input min-h-11 min-w-0 flex-1" />

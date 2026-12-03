@@ -57,6 +57,8 @@ for (const mode of ["OPEN", "APPLICATION", "INVITE"] as const) {
       await expect(seller.getByRole("link", { name: "Поддержка продавцов" })).toHaveAttribute("href", "https://t.me/test_seller");
       const confirm = seller.getByRole("button", { name: "Принять условия и начать" });
       await expect(confirm).toBeDisabled();
+      const first = seller.getByRole("region", { name: "Первое действие продавца" });
+      await expect(first).toHaveCount(0);
       await seller.getByRole("checkbox", { name: /принимаю памятку продавца/ }).focus();
       await seller.keyboard.press("Space");
       await expect(confirm).toBeEnabled();
@@ -64,6 +66,7 @@ for (const mode of ["OPEN", "APPLICATION", "INVITE"] as const) {
       await seller.screenshot({ path: testInfo.outputPath("seller-guide.png"), fullPage: true });
       await confirm.click();
       await expect(seller.getByRole("heading", { name: "Партнёрский кабинет" })).toBeVisible();
+      await expect(first.getByRole("link", { name: "Открыть каталог и материалы" })).toBeInViewport();
       await expect(seller.getByRole("link", { name: "Поддержка партнёров" })).toHaveAttribute("href", "https://t.me/test_seller");
       await seller.getByRole("link", { name: "Условия и история принятия" }).click();
       await expect(seller.getByRole("region", { name: "История принятых памяток" })).toBeVisible();
