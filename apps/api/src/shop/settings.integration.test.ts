@@ -152,6 +152,64 @@ describe.skipIf(!disposableUrl())("versioned retail profile against disposable P
       timezone: "Europe/Kaliningrad", cash: { receiptsMinor: 25000, refundsMinor: 0 } });
   });
 
+  it.each([
+    { cost: "80.00", contributionMinor: 6000, limitations: [] },
+    { cost: "", contributionMinor: null, limitations: ["Неизвестна закупка"] },
+  ])("reports pickup with procurement cost '$cost' and distinguishes uninspected returns", async ({ cost, contributionMinor, limitations }) => {
+    const { local, settings, input, owner, buyer, pool, docs, variant, returns } = await setup(2, cost);
+    const point = { id: randomUUID(), name: "Центр", address: "Минск, улица Тестовая, 10", hours: "10:00–20:00", enabled: true };
+    await settings.update(owner.user, { ...input, fulfillment: "PICKUP", pickupPoints: [point] });
+    const orders = new AdminOrderService(pool, 0);
+    const money = new OrderMoneyService(pool);
+    const recordReview = (id: string) => money.record(id, owner.user, {
+      operationKey: randomUUID(), expenseEntryCount: 0, reviewedTotalMinor: 0, reason: "TEST ONLY", confirmed: true
+    }, "review");
+    const placePickup = async () => {
+      const cart = await local.inject({ method: "PUT", url: `/api/v1/cart/items/${variant}`,
+        headers: buyer.headers, payload: { quantity: 1 } });
+      expect(cart.statusCode, cart.body).toBe(200);
+      const placed = await local.inject({ method: "POST", url: "/api/v1/checkout",
+        headers: { ...buyer.headers, "idempotency-key": randomUUID() },
+        payload: { items: [{ variantId: variant, quantity: 1, expectedUnitPriceMinor: 10000 }],
+          recipientName: "Покупатель", phone: "+375291234567", pickupPointId: point.id,
+          salesTermsDocumentId: docs.SALES_TERMS.id, privacyDocumentId: docs.PRIVACY.id,
+          salesTermsAccepted: true, privacyAcknowledged: true } });
+      expect(placed.statusCode, placed.body).toBe(201);
+      await recordReview(placed.json().id);
+      for (const status of ["CONFIRMED", "FULFILLING", "READY_FOR_PICKUP"] as const)
+        await orders.transition(placed.json().id, owner.user, status);
+      return placed.json().id as string;
+    };
+
+    const pickup = await placePickup();
+    await orders.transition(pickup, owner.user, "DELIVERED");
+    await money.record(pickup, owner.user, { kind: "RECEIPT", amountMinor: 10000, operationKey: randomUUID(),
+      confirmed: true, reference: "TEST:pickup", reason: "TEST ONLY", occurredAt: new Date().toISOString() }, "money");
+    expect(await new OrderCompletionWorker(pool).completeOrder(pickup)).toBe(true);
+
+    const cancelled = await placePickup();
+    await orders.transition(cancelled, owner.user, "CANCELLED");
+    const analytics = new OwnerAnalyticsService(pool, "BYN", undefined, "Europe/Minsk", true);
+    const period = { from: new Date(Date.now() - 86_400_000).toISOString(), to: new Date(Date.now() + 86_400_000).toISOString() };
+    const report = await analytics.report(period);
+    expect(report.orders.find(({ id }) => id === pickup)).toMatchObject({
+      status: "COMPLETED", retainedDMinor: 10000, contributionMinor, limitations
+    });
+    expect(report.orders.find(({ id }) => id === cancelled)).toMatchObject({
+      status: "CANCELLED", contributionMinor: 0, limitations: []
+    });
+    expect(report.cohort.contribution.fullMinor).toBe(contributionMinor);
+
+    const item = (await pool.query("SELECT id FROM order_items WHERE order_id=$1", [pickup])).rows[0]!;
+    const result = await returns.create(owner.user, { orderId: pickup, reason: "TEST ONLY", items: [{ orderItemId: item.id, quantity: 1 }] });
+    await returns.complete(result.id, owner.user);
+    const afterReturn = await analytics.report(period);
+    expect(afterReturn.orders.find(({ id }) => id === pickup)).toMatchObject({
+      contributionMinor: null, limitations: [...limitations, "Не определены потери/приёмка возврата"]
+    });
+    expect(afterReturn.cohort.contribution.fullMinor).toBeNull();
+  });
+
   it("reserves the last unit once, prepares and hands it over, then accepts a return", async () => {
     const { local, input, owner, buyer, owners, pool, docs, variant } = await setup(1, "40.00");
     const competitor = owners[0]!;

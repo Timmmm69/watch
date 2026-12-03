@@ -21,12 +21,16 @@ test.describe("T51 owner reports with real Session/API/PostgreSQL",()=>{
   async function complete() { const m=new OrderMoneyService(f.pool);
     await m.record(id,f.owners[2]!.user,{operationKey:randomUUID(),reference:`TEST:${randomUUID().slice(0,8)}:${randomUUID().slice(0,8)}`,kind:"RECEIPT",amountMinor:29000,
       occurredAt:"2026-10-01T00:00:00+03:00",reason:"TEST ONLY",confirmed:true},"money");
-    await m.record(id,f.owners[2]!.user,{operationKey:randomUUID(),expenseEntryCount:0,reviewedTotalMinor:0,reason:"TEST ONLY",confirmed:true},"review");
     await new OrderCompletionWorker(f.pool).completeOrder(id);
   }
   test("shows actual retained results, contribution, SKU/drops and reconciled order detail at mobile width",async({page})=>{
     await complete();await page.setViewportSize({width:390,height:844});await page.goto("/admin/analytics");
     await expect(page.getByRole("heading",{name:"Аналитика владельца",exact:true})).toBeVisible();
+    await expect(page.getByRole("region",{name:"Результаты когорты"})).toContainText("Расчёт неполный");
+    await expect(page.getByRole("table",{name:"Сверка с заказами когорты"})).toContainText("Расходы не проверены");
+    await new OrderMoneyService(f.pool).record(id,f.owners[2]!.user,{operationKey:randomUUID(),expenseEntryCount:0,
+      reviewedTotalMinor:0,reason:"TEST ONLY",confirmed:true},"review");
+    await page.getByRole("button",{name:"Обновить",exact:true}).click();
     await expect(page.getByRole("region",{name:"Результаты когорты"})).toContainText("1 / 2");
     await expect(page.getByRole("region",{name:"Результаты когорты"})).toContainText("40,00");
     await expect(page.getByRole("table",{name:"Товары (SKU)"})).toContainText("TEST-T48");
