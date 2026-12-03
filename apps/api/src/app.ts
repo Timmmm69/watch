@@ -42,7 +42,8 @@ import { CheckoutError, type CheckoutService } from "./orders/checkout.js";
 import type { DropshipCheckoutService } from "./orders/dropship-checkout.js";
 import { dropshipCheckoutRequestSchema, dropshipCheckoutResponseSchema } from "@watch/contracts";
 import { adminOrderListQuerySchema, adminOrderTransitionSchema, reservationReconcileSchema } from "@watch/contracts";
-import { adminReturnCreateRequestSchema, adminReturnListQuerySchema, adminReturnCompleteRequestSchema, adminReturnInspectionSchema } from "@watch/contracts";
+import { adminReturnCreateRequestSchema, adminReturnListQuerySchema, adminReturnCompleteRequestSchema,
+  adminReturnInspectionSchema, partnerReturnRejectRequestSchema } from "@watch/contracts";
 import { buyerOrderListQuerySchema, buyerOrderListItemSchema, buyerOrderDetailSchema, partnerOrderListQuerySchema, partnerOrderListItemSchema, partnerOrderDetailSchema } from "@watch/contracts";
 import { OrderTransitionError, type AdminOrderService } from "./orders/admin.js";
 import { ReturnError, type AdminReturnService } from "./returns/returns.js";
@@ -344,6 +345,15 @@ export function createApp({ shopSettings, partnerRules, fulfillmentRoles, partne
         if (!parsed.success) return invalidFulfillment(request, reply);
         return fulfillmentResponse(request, reply, async () => {
           const result = await returns.complete(fulfillmentId(request), request.auth!.user.id, request.id, parsed.data.note, true);
+          return { id: result.id, status: result.status };
+        });
+      });
+      const reject = returns.reject?.bind(returns);
+      if (reject) app.post(`${base}/returns/:id/reject`, { preHandler: write }, (request, reply) => {
+        const parsed = partnerReturnRejectRequestSchema.safeParse(request.body);
+        if (!parsed.success) return invalidFulfillment(request, reply);
+        return fulfillmentResponse(request, reply, async () => {
+          const result = await reject(fulfillmentId(request), request.auth!.user.id, request.id, parsed.data);
           return { id: result.id, status: result.status };
         });
       });

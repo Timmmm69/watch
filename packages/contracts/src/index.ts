@@ -502,6 +502,10 @@ export const adminReturnCompleteRequestSchema = z.object({
   note: z.string().trim().min(1).max(1000).optional()
 }).strict();
 
+export const partnerReturnRejectRequestSchema = z.object({
+  reason: z.string().trim().min(1).max(1000)
+}).strict();
+
 export const adminReturnInspectionSchema = z.object({
   operationKey: z.string().uuid(),
   reason: z.string().trim().min(1).max(500),
